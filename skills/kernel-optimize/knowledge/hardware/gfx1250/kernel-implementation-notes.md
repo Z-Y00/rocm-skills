@@ -174,6 +174,16 @@ that found it, so it can be re-checked on a new compiler.
 - **Interleave A/B in one process.** The first kernel timed read 1.5-4% slow in an A/A check and
   small shapes swing ±15%: alternate order and use min or median. Reusing one output buffer
   across timing iterations skews store-heavy kernels by 6-10%; time with fresh allocations.
+- **Per-kernel traces of multi-rank jobs: rocprofv3 with CSV per process.** In the ROCm PyTorch nightly we used,
+  `torch.profiler` recorded no GPU events at all (even for plain torch ops). `rocprofv3 --kernel-trace --stats
+  --output-format csv -d <dir> -o run_%pid% -- python bench.py` works across `mp.spawn` ranks; the default sqlite
+  output aborts when several ranks write one database ("attempt to write a readonly database"). Split iterations at
+  a kernel that runs once per step and compare per-iteration medians.
+- **Small ops: device time, not event time.** CUDA events around a Python call include launch and autograd overhead
+  whenever the GPU waits for the host; a small fused op read about 2x its trace time by events.
+- **JIT compiles inside the timed median.** A kernel whose compile-time constants follow a per-step size (row
+  totals of MoE pools, padded token counts) recompiles under real routing; the median then measures the compiler.
+  Symptoms: one routing pattern far slower than a similar one, gate suites several times slower than expected.
 - **ISA diff tools:** [`tools/isa_loop_hist.py`](../../../../../tools/isa_loop_hist.py) (mnemonic
   histogram diff of the hottest loop) and [`tools/isa_seq.py`](../../../../../tools/isa_seq.py)
   (run-length op sequence).
@@ -190,3 +200,7 @@ that found it, so it can be re-checked on a new compiler.
 - Ablating a store by deleting it (the compiler deletes its producers too).
 - Using `s_prefetch_data` as a vector-data L2 prefetch.
 - Judging a rounding-order change against another bf16 kernel instead of an fp32 reference.
+- Using eager bf16 `aten.tanh_backward` as a bitwise reference on arbitrary sizes: in the ROCm PyTorch 2.14 nightly on
+  gfx1250 it returned wrong values for every element past the last multiple of 4096 (all elements of tensors under
+  4096); fp32 was correct. Probe with whole 4096-element blocks or spell out the rounded formula.
+- Compile-time constants derived from per-step sizes (recompiles every step; see Measuring).

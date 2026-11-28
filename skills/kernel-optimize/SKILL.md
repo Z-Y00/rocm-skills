@@ -202,6 +202,20 @@ This section is the operational layer for [`../../rules/iteration_rules.mdc`](..
 - **VALIDATE**: whenever a round shows benchmark gain larger than what the kernel change can structurally produce, re-check the bucket and the 4-step trace before accepting. For GroupGemm rounds, re-run the validation on at least one skewed shape and confirm the gain holds.
 - **REPORT**: while writing `## Final Report` in `logs/optimize.md`, re-attribute the campaign's `baseline → final best` delta into `S_real`, `W_real`, `R_real` per Rule 11.
 
+### Benchmark-side artifacts (the other direction)
+
+The harness itself can add work real training does not have, inflating the baseline and every round alike:
+
+- **Fused wgrad dummies summed into `.grad`.** Ops with Megatron's fused wgrad accumulation write dW into
+  `main_grad` and return a cached dummy gradient; Megatron's DDP hook drops it (`param.grad = None`). A bench with no
+  such hook sums the dummy into `w.grad` every step: a weight-sized add (it was ~10% of a MoE block step at 64
+  experts). Clear the weights' `.grad` after each step, outside the timed window, on every compared path.
+- **Recompiles.** Fresh routing every iteration is right (Rule 11), but then a kernel keyed on a per-step size
+  recompiles every step; that is real in training too, so fix the kernel (bucket the constant), do not hide it with
+  a fixed routing.
+- **One process for many shapes.** Kernels holding process-wide state (symmetric buffers, IPC handles) may fail or
+  stall when a second shape re-creates it; run one shape per process when the op owns such state.
+
 ### Pen-and-paper hit-rate trace
 
 For any cache that survives the bucket / id-audit gates, trace its hit rate across a hypothetical 4-step real-training loop:

@@ -32,3 +32,13 @@
 - Signal: real routing gives row counts between the tuned keys, so exact lookup silently fell back to defaults for most production batches; a log-scale nearest-key lookup within a factor of sqrt(2) of a keyed row count (scoped to one model's `(N, K)` pairs) recovered the tuned gain at the midpoints too.
 - Takeaway: key tables on a runtime row count need a tolerant lookup, or most real calls miss; test midpoint row counts explicitly, and keep other models' keys exact unless they are tuned for it.
 - Applicability: any per-shape config table indexed by a data-dependent dimension (rows per expert, tokens).
+### 2026-11-28 Mega MoE campaign round 4 — ACCEPTED
+- Context: the bf16 NT / NN grouped GEMM used on a Mega MoE pool (each expert's rows padded to whole 256-row blocks), whose total row count changes every step under real routing.
+- Signal: `M_TILES` (the M-tile upper bound from the total row count) is a compile-time constant of the NT / NN kernels, so nearly every step compiled a new kernel: medians full of JIT time, and in a multi-rank job ranks compiling different variants stalled each other until an NCCL watchdog fired. Rounding `M_TILES` up to a multiple of 16 (the extra tiles decode as dead) removed it: -32% on the MoE block fwd+bwd, no shape slower, skewed routing included.
+- Takeaway: grep every compile key for values derived from a per-step size (row totals, pool sizes) and bucket them before tuning anything else; a gate suite that suddenly runs several times faster is a hint that compiles dominated it.
+- Applicability: any JIT kernel (FlyDSL, Triton constexpr) whose constants follow data-dependent sizes.
+### 2026-11-28 Mega MoE campaign rounds 5-6
+- Context: variable-K wgrad with accumulate=1 into an fp32 main_grad (OUT 8192 x 4096 and 4096 x 4096), 512-8192 rows per expert, timed inside the full MoE block step.
+- Signal (rolled back): the 128 x 128 x 64 tile from round 4 above, combined with the later `lds_cosched 2` keys, is refused (level 2 needs more matrix ops per sub-step than that tile has); with `lds_cosched 1` it was +1% to +11% slower, worst at many rows per expert.
+- Signal (accepted): keeping the 256 tile and `lds_cosched 2` and adding `group_m` 4 (8 for the 8192 x 4096 output at >= 4096 rows per expert) was bit-identical and +2-12% on the op, -2.3% on the block. XCD band remaps (`num_xcd 8`, `xcd_band` 128-512) helped small cases but cost up to +6.5% on the 8192 x 4096 output at many rows.
+- Takeaway: tile-shape wins do not survive a later knob that the new tile cannot take; re-sweep the cheap bit-identical schedule knobs (group_m first) on the current keys before changing the tile.

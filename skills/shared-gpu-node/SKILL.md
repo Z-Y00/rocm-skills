@@ -31,5 +31,14 @@ the practices around it, learned running kernel campaigns and training proxies o
   other users' jobs. Kill by PID, and only your own processes. Never reset a GPU.
 - `__pycache__` written by root inside a container cannot be deleted from the host; it is
   harmless (Python recompiles when the source is newer).
+- **Never change sources a running job imports.** Copying edited files into a checkout while a benchmark from that
+  checkout runs can corrupt it: JIT frameworks (FlyDSL, Triton) trace and cache kernels lazily, mid-run, from the
+  files on disk. Stage the next round's files only after the previous job ended.
+- **Commit accepted rounds on the node's checkout too.** If accepted code exists there only as uncommitted
+  changes, a later `git checkout -- <file>` to roll back a failed round silently drops it; verify the node's file
+  against the local branch (md5) before each run.
+- **Access windows.** `kex_exchange_identification: banner line 0: Not allowed at this time` means the node's
+  reservation window ended (not a transient error); detached jobs may or may not finish, so record what was queued
+  and how to read its results later. Other users' multi-GPU jobs simply queue ahead of yours under gpulock.
 - **Results from a shared node are noisy.** Compare A and B in the same session (interleaved
   A B A B), not across sessions; a step-time difference below ~1 % between sessions is noise.
