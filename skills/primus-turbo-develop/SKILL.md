@@ -150,6 +150,16 @@ python benchmark/ops/training/run_suite.py -d output/ -g gemm_fp8               
 
 Correctness gates: bf16/fp16 `rtol=atol=1e-2`, fp32 `1e-4` (allclose tolerances from `get_tolerances` in `tests/pytorch/test_utils.py`); FP8 SNR ≥ 25 dB (E4M3) / 20 dB (E5M2), FP4 SNR ≥ 10 dB (SNR via `compute_snr`; thresholds are hardcoded in the test/bench files, **not** in `get_tolerances`); determinism `rtol=atol=0`. Details and patterns: [verify-accuracy/SKILL.md](verify-accuracy/SKILL.md).
 
+## Branches and PRs
+
+- New work goes on its own feature branch (`dev/<user>/<topic>`), based on whatever it depends on. An integration
+  branch that collects several PRs for a hardware bring-up is only for cherry-picks of merged or ready work: commits
+  pushed straight onto it are hard to take out again once others pull it.
+- A push to a PR branch rejected as non-fast-forward usually means GitHub's "Update branch" (or a maintainer)
+  rebased it. Fetch it, check that the replayed commits carry the same content (`git diff A^ A` vs `B^ B`), rebase the
+  new commits onto it and push normally; do not force over it.
+- CI on a PR from a fork can sit with no new check run after a push until a maintainer approves the workflow.
+
 ## Additional References
 
 - `README.md` — quick start, install, packaging

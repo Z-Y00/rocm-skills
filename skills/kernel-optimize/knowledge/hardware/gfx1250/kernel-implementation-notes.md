@@ -200,7 +200,12 @@ that found it, so it can be re-checked on a new compiler.
 - Ablating a store by deleting it (the compiler deletes its producers too).
 - Using `s_prefetch_data` as a vector-data L2 prefetch.
 - Judging a rounding-order change against another bf16 kernel instead of an fp32 reference.
-- Using eager bf16 `aten.tanh_backward` as a bitwise reference on arbitrary sizes: in the ROCm PyTorch 2.14 nightly on
-  gfx1250 it returned wrong values for every element past the last multiple of 4096 (all elements of tensors under
-  4096); fp32 was correct. Probe with whole 4096-element blocks or spell out the rounded formula.
+- Trusting eager bf16 PyTorch elementwise ops as bitwise references on gfx1250 with an older toolchain. An LLVM AMDGPU
+  bug lowers scalar bf16 math to packed `v_pk_*_bf16` instructions whose inline constants lack `op_sel`, so the
+  constant reads 0. It hits only the scalar tail of PyTorch's vectorized elementwise kernels (in the ROCm PyTorch 2.14
+  nightly we used: every element past the last multiple of 4096, so all of a tensor under 4096). Seen in
+  `tanh_backward` and `sigmoid_backward`, and in about 70 PyTorch gfx1250 kernels by ISA scan (huber, smooth_l1, BCE,
+  div_floor, ...); fp16 / fp32, TE, Turbo and Triton 3.9 JIT code were clean. Fixed in llvm `fddb78d2d335` +
+  `3f65373a0907` (ROCm amd-staging; TheRock nightlies from late 2026-11 are correct). On an affected image, probe
+  with whole 4096-element blocks or spell out the rounded formula.
 - Compile-time constants derived from per-step sizes (recompiles every step; see Measuring).
