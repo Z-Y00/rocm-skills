@@ -143,3 +143,19 @@ for the same op: [`../triton/tips.md`](../triton/tips.md). Numerical rules:
 - Takeaway: matching aiter's structure was not enough; at 2 waves per CU the remaining 5-25% is
   per-tile instruction cost, here partly the bitwise contract's (MFMA row sum, exp2 clamp, exact
   per-row rebase, visibility checks). Measure the per-tile mix before restructuring.
+
+### 2026-12-03 — RL forward: read the loop, not the counters; branch arms that yield constants
+- Profiling: FLYDSL_DUMP_IR=1 FLYDSL_DEBUG_DUMP_ASM=1 with a fresh FLYDSL_RUNTIME_CACHE_DIR per
+  build, then the hot loop of `*final_isa.s` = the backward branch whose range holds the most MFMAs;
+  print it as a letter string (M mfma, r ds_read, w waitcnt, c cndmask, F fma, e exp) to see order.
+- Signal: a wave-uniform `scf.if` whose then-arm yields constants (segment restart: reference floor,
+  zero row sum, zero accumulator) was lowered by LLVM into a v_cndmask of every yielded register
+  after the join, every tile (D=128: 92 selects per two tiles, the branch itself was scalar). Pass the
+  constants through an empty `llvm.inline_asm` ("=v,0", side effects) inside the arm: the join stays a
+  phi. Same bits; training forward 1x32768 2580 -> 2397 us, D=64 -1%.
+- Score scaling: bf16 pre-scaled Q seeding the QK MFMA with -reference saves the per-score fma (D=128
+  -4%) but at D=64 is 1-4% slower: the QK MFMAs wait on the seed, and the fma had been filling MFMA
+  latency (`rwM rwM` with exposed LDS waits instead of `rrrwM ... FFMFF`). Shift-after (zero seed +
+  add) removed the dependency but not the cost (= fp32 time at D=128): the gain is the seed itself.
+- After both, D=64 RL forward = stock; D=128 is 1.34x stock from per-tile exact rescale VALU (104 mul
+  + 61 add vs 34 + 18 per two tiles; stock rescales lazily in a rarely taken branch).
