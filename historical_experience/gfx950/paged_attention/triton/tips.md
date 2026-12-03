@@ -100,3 +100,19 @@ its own backend choice. Numerical rules: [`knowledge/numerics/batch-invariance.m
   with masks / sinks / intervals at long queries: cap at 128 for D >= 128. Count segments over the
   keys actually read (window + query length), not over the context, when choosing split-KV.
 - Applicability: gfx950 Triton attention forward with windows; any split-vs-fused heuristic.
+
+### 2026-12-03 — Triton RL forward, prefill: what the per-tile cost is, and two bit traps
+- Prefill auto split (fixed segments, schedule only): pays only below one fused program per CU,
+  without a window and with <= 8 query heads; the fp32 partials (Hq x segments x D per token) and
+  smaller blocks lose otherwise (16 heads 1.1-1.3x, 128-key window 1.4-3x). Validate a split rule on
+  every model shape: a first "< 2 per CU" rule regressed Qwen3 1.24x and windowed gpt-oss 3x.
+- Skipping the causal / visibility mask on tiles every valid row sees is bit-neutral and wins on long
+  walks (gpt-oss full attention prefill -9%, training 1x32768 -6%) but loses on 2-3 tile walks
+  (window 128, decode: +8 .. +32%) from the extra loops and reductions: gate it on a constexpr.
+- The fused prefill loop (D 128, 128 rows, 8 warps, 16x16x32) is VALU-bound: per tile and wave 32
+  MFMA vs ~17 v_exp, ~38 packed fp32 ops (+34 mask ops when masked); K / V come in as direct-to-LDS
+  async copies (global_load_lds_dwordx4), 256 VGPR + 128 AGPR, 16 VGPR spilled outside the loop.
+- `matrix_instr_nonkdim=32` changes the bits in Triton (the score layout moves, and with it the
+  lane order of the row max / row sum reductions), unlike raw MFMA chains: treat it as bit-changing.
+- Side finding: changing the decode loop's structure alone moved llama3 B1 page-64 decode 49.5 ->
+  32.1 us: the small-batch page-64 decode slowness is a codegen / schedule artifact.
