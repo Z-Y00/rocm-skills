@@ -66,6 +66,11 @@ In `repo-mode`, VALIDATE runs directly in the main repo with no SYNC_BACK step. 
 
 **Step 3**: Correctness gate
 - Any row with `Check = FAIL` → candidate `aggregate score = 0`, reject immediately
+- The gate is accuracy against a higher-precision reference plus **determinism** (the same inputs give the same
+  bits on every call), not bit-identity to the previous round or the untuned path: a tile, split or accumulation
+  order change may round differently and is fine. Check determinism with repeated calls (at least three) on each
+  shape; a nondeterministic candidate fails the gate. Bit-identity to another config is required only when the op
+  has an explicit bitwise contract (batch invariance, train / infer match: `knowledge/numerics/batch-invariance.md`).
 
 **Step 4**: Compute aggregate score
 - If `target_shapes` has only 1 configuration: `aggregate score = that configuration's primary_metric`

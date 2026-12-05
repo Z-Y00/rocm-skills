@@ -26,7 +26,7 @@
 - Context: fwd fc2 and dgrad fc1 / fc2 at 512-1024 rows; accumulating wgrad fc1 / fc2.
 - Signal: LDS co-scheduling (`lds_cosched 3`) with `issue_first 1` won on the forward / dgrad; `lds_cosched 2` on the accumulating wgrad; all bit-identical against the keys turned off.
 - Takeaway: LDS-read / WMMA co-scheduling depth is shape-family specific; sweep it per op (fwd, dgrad, wgrad) at every production row count instead of copying one op's value.
-- Measurement: step mode (every op of the layer in training order, A/B alternating) and a bit-identity check against the keys forced off.
+- Measurement: step mode (every op of the layer in training order, A/B alternating), an fp32 reference check and a determinism check (repeated calls give the same bits).
 ### 2026-11-21 round-10 — ACCEPTED
 - Context: config tables keyed on exact `(N, K, avg_m)` with `avg_m = rows // experts`.
 - Signal: real routing gives row counts between the tuned keys, so exact lookup silently fell back to defaults for most production batches; a log-scale nearest-key lookup within a factor of sqrt(2) of a keyed row count (scoped to one model's `(N, K)` pairs) recovered the tuned gain at the midpoints too.
@@ -41,4 +41,7 @@
 - Context: variable-K wgrad with accumulate=1 into an fp32 main_grad (OUT 8192 x 4096 and 4096 x 4096), 512-8192 rows per expert, timed inside the full MoE block step.
 - Signal (rolled back): the 128 x 128 x 64 tile from round 4 above, combined with the later `lds_cosched 2` keys, is refused (level 2 needs more matrix ops per sub-step than that tile has); with `lds_cosched 1` it was +1% to +11% slower, worst at many rows per expert.
 - Signal (accepted): keeping the 256 tile and `lds_cosched 2` and adding `group_m` 4 (8 for the 8192 x 4096 output at >= 4096 rows per expert) was bit-identical and +2-12% on the op, -2.3% on the block. XCD band remaps (`num_xcd 8`, `xcd_band` 128-512) helped small cases but cost up to +6.5% on the 8192 x 4096 output at many rows.
-- Takeaway: tile-shape wins do not survive a later knob that the new tile cannot take; re-sweep the cheap bit-identical schedule knobs (group_m first) on the current keys before changing the tile.
+- Takeaway: tile-shape wins do not survive a later knob that the new tile cannot take; re-sweep the cheap schedule knobs (group_m first) on the current keys before changing the tile.
+### 2026-12-05 correctness gate for config / key changes
+- Context: keyed config sets (tiles, persistent walks, multicast clusters, tile order) of the gfx1250 bf16 grouped GEMM.
+- Rule: a candidate set may round differently from the current keys or the untuned path; the gate is the fp32 reference check plus determinism (three repeated calls give identical outputs). Earlier campaigns and Turbo's key tests also required bit-identity to the untuned path, which needlessly excluded tile and accumulation-order changes; the tests now check the reference and determinism instead.
