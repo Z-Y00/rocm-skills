@@ -72,6 +72,11 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   latency: split it further before choosing a lever. A finer ladder on the same GEMM (vs the real kernel): no
   workgroup barrier 0%, no cluster barrier +7% (slower), no LDS reads -11%, no TDM refills -15%, neither (WMMA
   floor) -33%. The excess was LDS traffic, not global latency or sync, so L2 prefetch could not help (it did not).
+- **Check a schedule idea in the ISA before timing it.** For each `s_wait_dscnt N` in the steady loop, the DS
+  counter retires in order, so all but the N youngest DS ops must be done: count the matrix ops between the youngest
+  of those and the wait (its cover). On a FlyDSL MX8 GEMM every wait already had 12-20 WMMAs of cover, and moving the
+  next stage's fragment reads in the source changed no issue position (the sched_group hints spread them 2 per
+  WMMA): the timing was flat, as the static pass predicted. More cover needed registers the kernel did not have.
 - **Remove half of a cost to tell latency from bandwidth.** Removing only the A (or only the B) fragment reads
   gained 2-6%, all reads ~11%: not proportional to bytes (not bandwidth) and not one operand (not its bank
   conflicts), so the cost was load latency exposed to the matrix ops while any reads remained.
