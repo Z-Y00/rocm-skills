@@ -119,6 +119,21 @@ MoE GEMM produces per-expert partials that must be combined per token. This is t
   - Re-sweep keys that were decided against a path after the kernel improves that path: persistent multicast sets that lost at 512 rows per expert on an older kernel won by 8-13% on forward / dgrad (7-10% under skew) after persistent-path additions, bringing the forward to single-expert speed.
   - Matrix-op reload drains (`s_wait_alu depctr_va_vdst`) inserted where a fragment reload reuses registers in-flight matrix ops read: keeping the previous sub-step's fragments live (a third register set) cut them by ~55% but hit the VGPR cap and spilled into the loop (16-27% slower); holding half cut 10-20% with no time change. Bound what the drains are worth before spending registers on them.
   - Transplanting keyed persistent multicast sets across expert counts can be refused by a constraint (e.g. a decode variant dropped above 32 experts): swap in the variant that launches and re-measure in a paired A/B (single-op sweeps had shown 2-4x the real gain).
+- **Accumulating epilogues (beta = 1 into an fp32 main_grad):**
+  - Load the old C ahead in batches. An epilogue that loaded each 16-byte chunk right before its add and store,
+    through the same buffer resource as the stores, kept them in program order (possible aliasing), so every
+    chunk waited a memory round trip: ~40% of the bandwidth a pipelined epilogue reached. Loading 32 chunks'
+    old values before their adds made the fused wgrad 3-4.7x faster (each lane's chunks are disjoint; the
+    accumulator registers are free by then). Batches of 16 / 64 were within 8% / 2%.
+  - With that fixed, the fused wgrad was 36-40% cheaper than a 16-bit wgrad plus the separate main_grad add,
+    and more accurate (no rounding of dW before the add): re-check `wgrad accumulation fusion` switches that were
+    turned off because the fused path was slow.
+  - A variable-K config pick keyed on (N, K) alone cannot tell two wgrads with the same N apart (fc1 / fc2
+    [G, 8192, 4096] / [G, 4096, 4096]); pass the out's M: their best configs differed by 4-14%.
+  - A pipelined epilogue (old C loaded into LDS during the last k-tile, or register loads a fragment row ahead)
+    gains nothing from deeper lookahead; what remains at larger K is the RMW running after the tile's mainloop,
+    which only a persistent walk overlaps -- check that the walk supports the out's dtype (one existed for a
+    16-bit main_grad only).
 - **Gate config changes on an fp32 reference plus determinism**, not bit-identity to the untuned path; time in step mode (see [`../../methodology/measurement-and-diagnosis.md`](../../methodology/measurement-and-diagnosis.md)).
 - **Fused dispatch / GEMM / combine (Mega MoE):** see [`../moe/mega-moe.md`](../moe/mega-moe.md).
 

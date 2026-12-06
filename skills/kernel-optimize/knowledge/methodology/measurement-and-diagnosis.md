@@ -14,6 +14,14 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
 - **Time inside the step, not in a tight loop.** One op called 20x back to back misreported a GEMM by up to 30%
   against its time inside the layer's op sequence. Time candidates in step mode: every op of the layer in training
   order, A / B alternating.
+- **Sequential sweeps bias against candidates.** Timing the default first and each candidate after it read a
+  re-timed copy of the default 0-8% slower than its first timing: a real 3-5% win showed as flat. Put the default
+  in the candidate list as a control and time round-robin in rotated order over several rounds.
+- **Measure the clock under load before blaming power.** Busy cycles (`GRBM_GUI_ACTIVE`) over the kernel's time
+  give the clock the GEMM actually ran at; the counter sums over XCDs (divide by their count), and the dispatches
+  must be filtered by kernel name (operand-setup kernels also pass a cycle threshold and misalign the chunks).
+  Low-precision (MX8) GEMMs ran at the same clock as bf16 ones or higher, so their gap to a projection was
+  kernel efficiency, not power.
 - **Fresh allocations.** Reusing one output buffer across timing iterations skews store-heavy kernels by 6-10%;
   a sweep that clones multi-GB outputs between timings inflated the default's time by ~30%.
 - **Small ops: device time from a trace,** not CUDA events around the Python call (launch and autograd overhead
@@ -30,6 +38,10 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   persistent walk, accumulation order) may round differently from the current one; the gate is an fp32 (or fp64)
   reference check plus determinism (repeated calls give identical bits). Requiring bit-identity to the untuned path
   needlessly excludes tile and order changes.
+- **Integer-valued operands make low-precision GEMMs exact.** Small integers with power-of-two block scales sum
+  exactly in fp32, so every tile / cluster / pipeline config must match the default bitwise: one equality check
+  proves correctness and determinism across configs. It does not validate a change to the shared path itself
+  (every config then runs it): keep the reference tests for that.
 - **Judge a rounding-order change against fp32, not another bf16 kernel.** A lazy rescale dropped SNR vs a Triton
   oracle from 57-83 to 52-62 dB but moved only 53.8 -> 53.4 dB vs fp32 (cap 55.6 dB for bf16 output): the oracle
   shared the rounding that was removed. Same for delta = rowsum(P∘dP) (dsink went 55 -> 127 dB vs fp32).
@@ -52,6 +64,11 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   to an OOB offset instead); a gather where every slot reads one row is an L2 hotspot; reused fragments can make
   chains identical and merged (count matrix ops in the ablated ISA); closures built in a loop late-bind the loop
   variable (bind it as a default).
+- **Loads-only vs compute-only tells bandwidth from latency.** On a block-scaled (MX8) GEMM the loads-only copy
+  (no matrix ops) took 92-97% of the real time and the compute-only copy (no global loads) 72-77%: compute was
+  already hidden under the load path. Then vary the reuse: 2x2 multicast cut the load path ~19% against none,
+  larger clusters did not help further, and a deeper pipeline (4 single-K stages vs 2 double-K) did: the load
+  path was latency / sync-bound, not bandwidth-bound, so prefetch distance and fewer sync points are the levers.
 - **Ablate every stream, including the output store.** The "obvious" gather target was hidden and the store was
   not, more than once; an epilogue skipped in an ablation set turned out to be the largest cost.
 - **Ablation savings are not additive across rounds.** After any round that changes memory traffic, re-profile
