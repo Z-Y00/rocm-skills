@@ -71,7 +71,11 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   bound, not bandwidth-bound. But "loads-only" kept the LDS fragment reads and barriers, so it did not say which
   latency: split it further before choosing a lever. A finer ladder on the same GEMM (vs the real kernel): no
   workgroup barrier 0%, no cluster barrier +7% (slower), no LDS reads -11%, no TDM refills -15%, neither (WMMA
-  floor) -33%. The excess was LDS traffic, not global latency or sync, so L2 prefetch could not help (it did not).
+  floor) -33%. Read the remaining times, not only the deltas: refills + barriers + WMMAs without LDS reads still
+  took 89% of the real time, and refills + reads without WMMAs 98%, so the tile-load path set the pace and the
+  matrix ops hid under it. Then test locality: making every load an L2 hit (all workgroups on one tile, or one K
+  slice reloaded) was 13-26% slower (channel hot-spotting), so it was not DRAM latency either: the per-CU tile-load
+  path itself (TDM issue / ingest) is the limit, which multicast and locality do not remove.
 - **Check a schedule idea in the ISA before timing it.** For each `s_wait_dscnt N` in the steady loop, the DS
   counter retires in order, so all but the N youngest DS ops must be done: count the matrix ops between the youngest
   of those and the wait (its cover). On a FlyDSL MX8 GEMM every wait already had 12-20 WMMAs of cover, and moving the
@@ -79,7 +83,8 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   WMMA): the timing was flat, as the static pass predicted. More cover needed registers the kernel did not have.
 - **Remove half of a cost to tell latency from bandwidth.** Removing only the A (or only the B) fragment reads
   gained 2-6%, all reads ~11%: not proportional to bytes (not bandwidth) and not one operand (not its bank
-  conflicts), so the cost was load latency exposed to the matrix ops while any reads remained.
+  conflicts). Their cost was their interaction with the tile-load path, not their own latency: they already had
+  12-20 matrix ops of cover each (see the static check above).
 - **Ablate every stream, including the output store.** The "obvious" gather target was hidden and the store was
   not, more than once; an epilogue skipped in an ablation set turned out to be the largest cost.
 - **Ablation savings are not additive across rounds.** After any round that changes memory traffic, re-profile
