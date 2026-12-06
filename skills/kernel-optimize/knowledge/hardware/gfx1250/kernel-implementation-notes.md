@@ -99,6 +99,10 @@ that found it, so it can be re-checked on a new compiler.
 - **Skip a wave's TDM load with the descriptor predicate, not a branch.** Group-0 word 0 is the load's predicate
   (1 = enabled); `select`ing it per wave keeps the loop branch-free. A per-wave `if` around `tensor_load_to_lds`
   in a 1024-VGPR mainloop split the scheduling region and spilled 9-13 VGPRs.
+- **Feed the TDM long rows: lay both GEMM operands out in 16x16 blocks.** An MX8 GEMM loading a row-major A as 256
+  TDM rows of 128 B per K step (B in 16x16 blocks: 16 rows of 2 KB) gained 7% on dense shapes and 7-10% on grouped
+  ones with A in the same block layout (same bytes, same LDS reads, bitwise-equal results). The per-row cost, not
+  the bytes, was part of the load path; an ablation loading A with B's geometry predicted it before any layout work.
 - **Small TDM ops are cheap.** In an MX8 GEMM with 4 TDM ops per K step (two 32 KB tiles, two 1 KB scale blocks),
   predicating the scale ops off gained ~1%: per-op overhead was not the limit, the tile bytes per CU were.
 
