@@ -55,6 +55,16 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   spills; it beat the separate steps on uniform routing (2.41 vs 2.74 ms) but lost on skewed routing, where the
   dgrad dominates and the 128-row tiles are slower than the standalone kernel's 256-row tiles.
 
+- **Building the dgrad's A (dl2) on the fly** (gfx950, 256x256 NN tile, dy and L2 rows through registers, norm
+  slices in the tiles, dispatch in the same launch): correct, but 1.4-2.4x slower than materializing dl2 with a
+  Triton pass. Per Muse uniform ablation: the elementwise dl2 math recomputed once per N tile (16x) ~0.8 ms, the
+  register-path A loader over the DMA tile ~0.76 ms, the in-tile norm slices ~0.3 ms (6 / 4.4 / 2.7 ms skewed).
+  Building an operand on the fly pays only with a small recompute factor and register room in the tile.
+- **A deferred operand piece must not cross into a block that reads it before a barrier.** Writing A pieces to LDS
+  at flush points instead of at the DMA's issue point left chunk 1's half 0 pending until the end of iteration 0,
+  but iteration 1 reads it before any barrier: wrong, nondeterministic GEMM output. Found by deferring one operand
+  half at a time (`sync0` / `sync1` switches) while the immediate-write variant stayed correct.
+
 ## 4. Correctness and Measurement
 
 - **dW1 race in a variable-K tile:** the pipeline prefetched gathered rows past the group and pulled stale data into
