@@ -89,6 +89,31 @@ Fusing the ops around attention removes whole tensor re-loads and keeps descript
 - **Watch the loop-carried state width.** The `(m, l, O_acc, prefetch slots, buffer id)` carried through the KV loop is all live registers; growing the PV-iteration count or the O-accumulator width can force spills. Re-verify register pressure after any tile-geometry change.
 - **L2 / XCD locality along the sequence.** Attention tiles have spatial locality along the sequence dimension; the chiplet-chunked work-group remap (keep consecutive ids on one XCD) warms the shared L2 for adjacent tiles, the same as for GEMM.
 
+## 11. Paged Decode, Prefill and Split-KV — Field Notes (gfx950)
+
+Measured on batch-invariant paged GQA attention (Hq 32-64, Hkv 8, D 64/128, bf16, MI355X) in Triton 3.8-3.9 and a
+FlyDSL dual-wave fork; numerical rules are in [`../../numerics/batch-invariance.md`](../../numerics/batch-invariance.md).
+
+- **The load path before the schedule.** For memory-bound paged decode, 32-bit K/V offsets (int64 `.to()` blocks
+  buffer loads), unmasked interior KV tiles (only the last tile masked) and `.cg` / nt loads were worth ~25%;
+  launch tuning alone ~10%.
+- **Prefill launch:** larger `BLOCK_M` with 8 warps and `num_stages=2` was the main lever for a plain forward
+  (~2.2x), but with masks / sinks / visibility intervals at long queries cap `BLOCK_M` at 128 for D >= 128
+  (256 rows were 1.4-2.9x slower); at D = 64, 256 stayed fastest.
+- **Split vs fused.** Split-KV only for decode-length queries (a "few programs -> split" rule wrongly split a
+  prefill, 3.4x slower); split below ~2 programs per CU; count segments over the keys actually read (window +
+  query length), not the context (a windowed decode under auto split read every segment: fused was 1.3-1.7x faster).
+  Validate a split rule on every model shape. Decode-leaning default segment: 1024 keys.
+- **Merge launch:** split by accumulator chunk with many segments' loads in flight (see gfx950 notes §9); empty /
+  out-of-window partitions must still write neutral values.
+- **Mask elision:** in Triton, splitting the tile loop to skip the mask on fully visible tiles (four inlined copies
+  of the body) made a training forward 2x slower; a constexpr-gated skip inside one loop won on long walks (-6..-9%)
+  but lost on 2-3 tile walks (+8..+32%). Put per-step mask metadata on the mask object, computed once per step.
+- **Pruned backward:** per KV tile first/last query row for dK/dV and per query block key range for dQ took a
+  masked fwd+bwd from 2.3x to 1.2x of the built-in causal path.
+- **Profile which launch is slow** before tuning (split programs vs the merge), and measure decode with metadata
+  recomputed per call.
+
 ---
 
 ## Cross-cutting Failure Modes

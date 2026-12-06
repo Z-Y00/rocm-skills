@@ -19,15 +19,12 @@ the training-step throughput went from 317 to 912 TFLOPS.
 | Path | What it is |
 |---|---|
 | `rules/iteration_rules.mdc` | Hard rules for a campaign: one variable per round, correctness first, full validation, accept/rollback lineage, gains must transfer to a real training step |
-| `skills/kernel-optimize/` | The optimization loop, plus a knowledge base by op (`gemm`, `attention`), hardware (`gfx942`, `gfx950`, `gfx1250`), backend (`flydsl`, `triton`) and numerics (batch invariance) |
+| `skills/kernel-optimize/` | The optimization loop, plus a knowledge base by op (`gemm`, `attention`, `moe`), hardware (`gfx942`, `gfx950`, `gfx1250`), backend (`flydsl`, `triton`), numerics (batch invariance, RL pitfalls) and methodology (measuring, diagnosing, running a campaign). Every lesson from past campaigns lives here, in the file for its topic; campaigns add new ones the same way (`iteration_rules.mdc` Rule 4) |
 | `skills/primus-turbo-develop/` | Primus-Turbo project skill: architecture, accuracy and performance verification, profiling, handoff to `kernel-optimize`. It is an example of the project-skill contract that `kernel-optimize` expects |
 | `skills/rccl-sdma/` | Running, verifying and measuring RCCL copy-engine (SDMA) collectives on MI355X: how RCCL picks the copy-engine path, Primus switches for Megatron, TorchTitan and Flux, multi-node settings, proving the copy engines ran, measurement method, debugging hangs, and building RCCL from a PR into the training image |
 | `skills/primus-projection/` | Primus performance / memory projection: simulate vs benchmark mode, out-of-tree GEMM backends and hardware profiles (no unreleased specs in Primus), runtime patches for architectures the projector does not model, hardware calibration including the FlyDSL matrix-core clock, and the measured-vs-projected roofline ratio for a training proxy |
 | `gpu-lock` (from [lhzhang333/gpulock](https://github.com/lhzhang333/gpulock)) | Fair per-GPU queueing on shared nodes (`gpulock run / status / hold / exclusive / history`). Not vendored: `install.sh` clones it to `~/.local/share/gpulock` (SSH, HTTPS fallback; private, needs read access), links `~/.local/bin/gpulock` and links the clone as the `gpu-lock` skill; gpulock updates its clone by itself |
 | `skills/shared-gpu-node/` | Practices for agents running GPU work on a shared remote node over ssh: background runs under gpulock, container mounts, compile checks before queueing, flaky-link copies, snap docker paths, noise between sessions |
-| `historical_experience/gfx1250/grouped_gemm_bf16/flydsl/` | `tips.md` from tuning the FlyDSL bf16 grouped GEMM for Muse Spark expert shapes (tile walk order, two workgroups per CU for fp32-accumulate wgrads, per-op LDS co-scheduling, tolerant row-count key lookup) |
-| `historical_experience/gfx1250/sparse_mla_fwd_bwd/flydsl/` | `tips.md` (per-round signal / takeaway entries) and `lessons_learned.md` (campaign retrospective) |
-| `historical_experience/gfx950/paged_attention/triton/` | `tips.md` from the OneTensor batch-invariant paged attention work on MI355X |
 | `tools/` | ISA analysis helpers for FlyDSL IR dumps: `isa_loop_hist.py` (hot-loop mnemonic histogram and diff), `isa_seq.py` (run-length op sequence) |
 
 New in this repo:
@@ -40,7 +37,7 @@ New in this repo:
   algebraic rewrites for attention forward and backward, including delta from P∘dP, lazy
   rescale, exp2 folding, the MLA shared-latent dKV, closed-form band masks, on-chip dKV
   accumulation, deterministic reductions, the sink gradient and valid-slot loop bounds.
-- The gfx1250 sparse-MLA historical experience and the `tools/` scripts.
+- The `tools/` scripts (ISA loop histograms and op sequences).
 - [`skills/kernel-optimize/knowledge/numerics/batch-invariance.md`](skills/kernel-optimize/knowledge/numerics/batch-invariance.md):
   how to keep a kernel bitwise stable across batch shapes and between inference and training
   (aligned split-K / split-KV, split vs fused modes, exact online-softmax no-ops, masked loads, and
@@ -49,8 +46,18 @@ New in this repo:
   common pitfalls when an RL rollout engine and a trainer share a kernel: gradients from a rounded
   output, hidden atomics, work and recompiles driven by a HIP graph's length bound, contiguous-only
   inputs, `out=` buffers, position conventions, and end-to-end tests that miss the real paths.
-- [`skills/kernel-optimize/knowledge/backend/triton/`](skills/kernel-optimize/knowledge/backend/triton/overview.md) (overview, optimization directions, pitfalls)
-  and the gfx950 paged-attention tips (`historical_experience/gfx950/paged_attention/triton/`).
+- [`skills/kernel-optimize/knowledge/backend/triton/`](skills/kernel-optimize/knowledge/backend/triton/overview.md) (overview, optimization directions, pitfalls).
+- [`skills/kernel-optimize/knowledge/backend/flydsl/pitfalls.md`](skills/kernel-optimize/knowledge/backend/flydsl/pitfalls.md):
+  measured FlyDSL toolchain failures (stale compile cache, masked buffer ops on max-size resources,
+  per-step compile keys, persistent worker loops, autotuning queue-draining launches, reading the ISA).
+- [`skills/kernel-optimize/knowledge/methodology/measurement-and-diagnosis.md`](skills/kernel-optimize/knowledge/methodology/measurement-and-diagnosis.md):
+  timing, correctness gates, cost attribution by ablation, overlap, multi-rank hangs and campaign
+  practice, from all past campaigns.
+- [`skills/kernel-optimize/knowledge/ops/moe/mega-moe.md`](skills/kernel-optimize/knowledge/ops/moe/mega-moe.md):
+  fused dispatch / GEMM / combine with a post norm: what constrains fusion, what paid and what did not.
+- Measured field notes in the gfx950 and gfx1250 implementation notes, the grouped GEMM and paged
+  decode sections of the op directions, and the batch-invariance notes. (These replace the former
+  per-campaign `historical_experience/` tips files; their history is in git.)
 
 ## Installing
 
@@ -61,13 +68,13 @@ made through an installed path land in the repo:
 git clone https://github.com/Z-Y00/rocm-skills.git && cd rocm-skills
 ./install.sh                  # ~/.cursor/skills/<skill> and ~/.cursor/rules/*.mdc -> this repo
 ./install.sh --claude         # also ~/.claude/skills/<skill>
-./install.sh --project DIR    # DIR/.cursor/skills, DIR/.cursor/rules, DIR/agent/historical_experience
+./install.sh --project DIR    # DIR/.cursor/skills, DIR/.cursor/rules
 ./install.sh --no-gpulock     # skip the gpu-lock skill (gpulock clone)
 ```
 
 An existing entry that is not a symlink is moved to `<target>/.backup-<timestamp>/`, never
-deleted. In `--project` mode a real `agent/historical_experience` directory (e.g. Primus-Turbo's
-own) is kept; merge its tips into `historical_experience/` here by hand. A project can also add
+deleted. `--project` removes an `agent/historical_experience` link left by an older install; a real
+directory there is left alone (fold its tips into `skills/kernel-optimize/knowledge/`). A project can also add
 this repo as a git submodule and point the same symlinks at it.
 
 `kernel-optimize` links to `../../rules/iteration_rules.mdc` from its `SKILL.md`; with symlinks

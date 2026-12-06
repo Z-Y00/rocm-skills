@@ -1,0 +1,65 @@
+# MoE — Fused Dispatch / GEMM / Combine (Mega MoE)
+
+Lessons from Primus-Turbo's Mega MoE (expert-parallel dispatch, grouped GEMMs over a pool of 256-row blocks per
+expert, combine back to the tokens) with a per-expert post RMSNorm after the L2 GEMM (Muse Spark style), bf16, on
+gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
+[`../gemm/optimization-directions.md`](../gemm/optimization-directions.md) §11.
+
+---
+
+## 1. Structure That Constrains Fusion
+
+- **A norm after the GEMM cannot take the routing weight early.** RMSNorm is scale invariant, so the weight
+  cannot ride the activation (as the stock stage2 does): `y = Σ_routes p · RMSNorm((act @ w2ᵀ) ⊙ (1 + w))` applies
+  `p` per route row after the norm, in the combine's fold.
+- **The fused GEMM + combine is block-level, not tile-level.** Tiles go to a local staging buffer and bump a
+  per-pool-block flag; combine workgroups wait for all of a block's column tiles, fold a token's routes on this
+  rank (whole rows, f32 sum) and push one row home. The fold already sees complete rows, so a full-row norm fits
+  there: `round(round(round(y · (1 + w)) · rstd) · p)` per route row before the sum, storing `rstd` for the
+  backward (matches a separate norm kernel up to the last bit of `rstd`).
+- **The backward needs the H-wide L2 row.** `dl2 = (1 + w) ⊙ (r·p·g − r³·c·s)` with `c = (p / H) g·s` needs the
+  saved L2 output (or a recompute); the standard path needs none because its combine is linear. The activation can be
+  recomputed bit-identically instead of saved.
+- **The norm's backward needs whole rows of dy and s before any dgrad tile,** and its output feeds the dW2 GEMM,
+  so it is written to memory anyway: the backward is dispatch -> norm backward -> dgrad unless the norm math moves
+  into the dgrad's A load (the open "A on the fly" idea: only two per-row scalars need the whole row).
+
+## 2. What Paid
+
+- **Fold one present route row at a time.** Statically unrolling all top-k route slots costs the absent slots too
+  (an empty buffer resource drops the traffic, not the instructions or registers). With top-8 over many experts a
+  token has 1-2 routes per rank; skipping absent rows with a warp-uniform `emit_if_then` (one warp folds one token)
+  and `make_rmem_tensor` accumulators cut the gfx950 post-norm stage2 forward 3x; reading each row once (kept in
+  registers) and 64 combine CUs took it to within 7% of stock.
+- **Spread a segment's fold under skew.** Under skewed routing a few segments held all fold rows on 2 blocks each;
+  8 parts per segment cut the skewed stage2 forward 14.6 -> 10.6 ms (stock 9.4).
+- **Use the tuned standalone dgrad GEMM.** Turbo's default grouped GEMM was 1.6x slower than FlyDSL's NN grouped
+  kernel on the post-norm dgrad.
+- **Bucket the compile-time M-tile bound** (it followed the pool's row total and recompiled every step): -32% on the
+  MoE block; see [`../../backend/flydsl/pitfalls.md`](../../backend/flydsl/pitfalls.md) §1.
+
+## 3. What Did Not Pay (and why)
+
+- **Moving the L2 GEMM into the fused GEMM + combine with the norm there** (gfx1250): removed the compiles but cost
+  5-10% on shapes that never compiled, because the fused GEMM in its default config ran ~1.7x slower than the tuned
+  generic one. Profile per kernel before fusing; do not put full-row reductions in a latency-bound combine.
+- **Norm row reductions in FlyDSL with one warp per 4096-wide row** ran ~1.5x slower than Triton's 16 warps per row;
+  give a row this wide the whole workgroup (LDS cross-warp sums).
+- **Fusing the dy dispatch with the norm backward** (gfx950): experts become ready together and late, so little
+  overlaps; small rows pay the barrier overhead.
+- **Dispatch + norm + dgrad in one launch, roles in the grid** (gfx950): every role pays the GEMM's LDS (one
+  workgroup per CU). Grouped roles start the GEMM late; per-block interleave lets spinning GEMM tiles starve the norm
+  workgroups (1.3-1.9x slower).
+- **Persistent comm + worker launch with task queues** (gfx950): correct and deterministic after removing every
+  lane-divergent branch from the worker path (see the FlyDSL pitfalls §4) and moving to 128-row dgrad tiles to stop
+  spills; it beat the separate steps on uniform routing (2.41 vs 2.74 ms) but lost on skewed routing, where the
+  dgrad dominates and the 128-row tiles are slower than the standalone kernel's 256-row tiles.
+
+## 4. Correctness and Measurement
+
+- **dW1 race in a variable-K tile:** the pipeline prefetched gathered rows past the group and pulled stale data into
+  L2; mask row indices past the group to the out-of-span sentinel.
+- **Reallocating the symmetric buffer:** reuse the heap when the new layout fits and destroy collectively.
+- **One shape per process** for symmetric-buffer suites (`hipIpcGetMemHandle: invalid argument` on re-create; one
+  stalled shape aborts the rest); time the DeepEP path alongside as a drift check.
+- **Data another CU writes in the same launch needs an acquire after the flag wait** (see [`../../hardware/gfx950/kernel-implementation-notes.md`](../../hardware/gfx950/kernel-implementation-notes.md) §9).

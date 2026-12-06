@@ -1,0 +1,112 @@
+# Measurement, Diagnosis and Campaign Practice
+
+Lessons that hold across GPUs, ops and backends, gathered from kernel campaigns on gfx950 (MI355X) and gfx1250
+(sparse-MLA forward/backward, grouped GEMM, Mega MoE, paged attention, fused elementwise). GPU-specific measuring
+notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementation-notes.md`.
+
+---
+
+## 1. Timing
+
+- **Interleave A/B in one process and take min or median.** The first kernel timed read 1.5-4% slow in an A/A
+  check; small shapes swing ±15% run to run; machine drift of ±1.5% per day is larger than many real wins. Alternate
+  the order (ABBA...).
+- **Time inside the step, not in a tight loop.** One op called 20x back to back misreported a GEMM by up to 30%
+  against its time inside the layer's op sequence. Time candidates in step mode: every op of the layer in training
+  order, A / B alternating.
+- **Fresh allocations.** Reusing one output buffer across timing iterations skews store-heavy kernels by 6-10%;
+  a sweep that clones multi-GB outputs between timings inflated the default's time by ~30%.
+- **Small ops: device time from a trace,** not CUDA events around the Python call (launch and autograd overhead
+  dominate; a small fused op read ~2x its trace time).
+- **Rebaseline after moving nodes, drivers or compilers.** Two nodes of the same model differed by ~2%; keys tuned on
+  a pre-production node lost on the production one; a compiler bump cost ~5% with the same source. Re-validate
+  every tuned key on the node the numbers will be reported from.
+- **Host cost counts.** Per-call host work (cumsums, metadata kernels) dominated short decode kernels; measure with
+  metadata recomputed per call. A cache keyed on tensor identity hides that cost and never hits in training.
+
+## 2. Correctness Gates
+
+- **Reference accuracy plus determinism, not bit-identity to the previous config.** A candidate config (tile,
+  persistent walk, accumulation order) may round differently from the current one; the gate is an fp32 (or fp64)
+  reference check plus determinism (repeated calls give identical bits). Requiring bit-identity to the untuned path
+  needlessly excludes tile and order changes.
+- **Judge a rounding-order change against fp32, not another bf16 kernel.** A lazy rescale dropped SNR vs a Triton
+  oracle from 57-83 to 52-62 dB but moved only 53.8 -> 53.4 dB vs fp32 (cap 55.6 dB for bf16 output): the oracle
+  shared the rounding that was removed. Same for delta = rowsum(P∘dP) (dsink went 55 -> 127 dB vs fp32).
+- **Bit-exact against the previous round's snapshot** when the change should not touch the math: it catches races
+  and indexing bugs that SNR gates miss, and confirms an untouched path (identical ISA).
+- **ulp gates are ill-posed after cancellation** (RoPE outputs): use mismatch rate + SNR + max |d| <= 2 bf16 ulps
+  of the row's max. Seed the gate inputs; unseeded gates flip on borderline cases.
+- **Benchmark the inputs production builds.** A sparse attention bench with random indices was 99.8% valid; the
+  real indexer left ~45% of slots empty (trailing -1s), and a per-token loop bound cut the backward 35%. Validate
+  MoE on skewed routing, not only uniform; build masks, sort order and -1 placement the way the producer does.
+- **Bitwise replacement of eager ops needs every eager rounding step** (e.g. `aten.tanh_backward` rounds `1 - t*t`
+  to bf16 before the product; divisions need `div_rn`). When the reference library's rounding varies by version,
+  detect the mode and check the fused path once against the path it replaces at first use.
+
+## 3. Attributing Cost Before Building
+
+- **Ablate by deleting work, timing only.** Patched copies that drop one stream or phase (results wrong, timing
+  valid) bound what each component can be worth. With buffer descriptors, `num_records = 0` keeps the instructions
+  and removes the traffic. Pitfalls: removing a result store lets the compiler delete every op that fed it (store
+  to an OOB offset instead); a gather where every slot reads one row is an L2 hotspot; reused fragments can make
+  chains identical and merged (count matrix ops in the ablated ISA); closures built in a loop late-bind the loop
+  variable (bind it as a default).
+- **Ablate every stream, including the output store.** The "obvious" gather target was hidden and the store was
+  not, more than once; an epilogue skipped in an ablation set turned out to be the largest cost.
+- **Ablation savings are not additive across rounds.** After any round that changes memory traffic, re-profile
+  before choosing the next lever.
+- **Profile each kernel before fusing or tuning the one you assume is slow.** A fused GEMM + combine lost to a
+  tuned standalone GEMM plus a cheap separate pass (its default-config GEMM was 1.7x slower); a split-decode's merge
+  launch, not the streaming programs, was the slow part.
+- **Count bytes and write out the register budget first.** A "near the byte floor" verdict used torch copy bandwidth
+  as the roof (a tuned stream kernel reached ~2.4x more); a head re-split could not shrink accumulators that cover
+  rows x columns regardless of the split.
+- **Diff instruction histograms against a sibling kernel.** Comparing the hottest loop's mnemonic counts against a
+  kernel that is not affected found compiler-inserted waits and register-bank switches in minutes.
+
+## 4. Overlap and Side Streams
+
+- **A side-stream kernel only runs where the main kernel leaves CU slots.** Beside a kernel that holds every CU,
+  "overlapped" work costs about its standalone time; a chain of small torch launches is the worst case (each waits
+  for a slot: six elementwise ops took 340 us vs ~20 us alone; one fused Triton kernel took 25 us).
+- **A/B the end-to-end op before optimizing overlapped work,** and check in the timeline that the side chain's end
+  gates something (a 6x faster side kernel moved the step 0.2%).
+- **Fusing communication with compute does not hide much when consumers wait for producers that run late.**
+  Rows that become ready together and late leave little to overlap; in one launch every role pays the heaviest
+  role's LDS (one workgroup per CU), and spinning consumers starve producers that need a CU.
+
+## 5. Multi-Rank and Hangs
+
+- **Fail fast.** Give every multi-rank test a short per-case timeout (a hung collective otherwise waits the
+  framework's default for minutes per case). Heap poisoning, collective buffer swaps and fail-fast timeouts are in
+  the `verify-accuracy` skill.
+- **Run shapes that re-create a symmetric buffer in separate processes** (a second shape in one process can fail
+  with `hipIpcGetMemHandle: invalid argument`, and one stalled shape aborts the rest).
+- **Locate a hang without changing the kernel.** Record an event after each launch; from a watchdog thread, query
+  the events (non-blocking) and copy the kernel's queue / counter / flag tensors on a new (non-blocking) stream into
+  pinned host memory. That tells which kernel is stuck and how far its work got. Instrumentation inside the kernel
+  can move the timing or the register allocation enough to hide the bug.
+- **Python stacks of a hung host:** `faulthandler.dump_traceback_later(t, repeat=True, file=f)` into its own file
+  (an autotuner or library may have redirected fd 2).
+
+## 6. Campaign Practice
+
+- **Shape-specialized kernels beat tuning the general one.** The largest single jumps came from structure in the
+  inputs (a fixed window, a small shared pool: load shared rows once per block, accumulate on chip, drop an
+  intermediate and its sort). Ask which inputs a cheaper special case covers.
+- **Match the hardware model before micro-tuning.** Rebuilding around the hardware's preferred layout (e.g. one wave
+  per SIMD with more work per wave on gfx1250) was the step change after tuning the old layout plateaued.
+- **Stores matter as much as loads; remove whole passes, not cycles; skip work the indices say is dead.** Small
+  host-side torch epilogues add up to 3-5% of a sub-millisecond kernel; fold them into an existing launch.
+- **Gate changes to the shapes they help,** and check every shape, not the geomean (a geomean gain hid a 2-4%
+  regression). Keep the other path's code and ISA identical so the round is safe to accept.
+- **Re-sweep after a kernel update.** A verdict like "persistent loses at small row counts" or a tile-shape win can
+  be specific to the kernel version it was measured on; cheap schedule knobs first.
+- **Ideas do not transfer by default.** Paired waves sharing fragments, FA3-style softmax under the matrix ops,
+  thresholded lazy rescale, persistent workgroups for short ragged work and custom sort kernels all lost on the
+  hardware they were tried on. Measure on the target.
+- **Library primitives are often good enough** for CSR builds: `torch.searchsorted(sorted_keys, arange(n+1),
+  out_int32=True)` after a stable sort builds row pointers with no host sync (`bincount` syncs); int16 keys halve
+  the radix passes when the key range allows. Several inverses over slices of one map come from one sort with
+  composite keys `slice * num_rows + row`.

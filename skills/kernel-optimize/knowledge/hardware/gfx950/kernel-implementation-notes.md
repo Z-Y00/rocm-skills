@@ -135,7 +135,46 @@ CDNA4 wavefronts are 64 lanes. Pick the cheapest primitive per pattern:
 
 ---
 
-## 9. Pitfall Checklist
+## 9. Field Notes (measured on MI355X)
+
+From FlyDSL 0.3.4.1 and Triton 3.8-3.9 campaigns (paged / RL attention, Mega MoE). Backend-level FlyDSL failures
+are in [`backend/flydsl/pitfalls.md`](../../backend/flydsl/pitfalls.md).
+
+- **Read-once streams: set nt on the loads first.** Paged decode was load-bound (a loads-only probe build took 815
+  of 831 us); changing the load instruction, access width, LDS occupancy or paging did nothing. `sc0 | nt`
+  (`aux=3` on `rocdl.raw_ptr_buffer_load_lds`; Triton's `.cg`) cut decode 11-27%; `nt` is the bit that matters
+  (`sc0` alone: nothing). A sequence-major grid added 1-4% at long context.
+- **Cross-CU / cross-XCD visibility inside one launch.** Each XCD has its own L2. A consumer that waits on a flag
+  and then reads data other CUs (other XCDs) wrote needs an agent-scope acquire on every thread after the wait
+  (`memory_fence(order="acquire", scope="agent")` after `s_waitcnt` + barrier); relaxed atomics and loads emit no
+  cache invalidate. Without it a dgrad tile read stale lines of a freshly allocated buffer: NaN that changed from
+  launch to launch. The producer side: stores with a streaming policy (`cache_modifier` sc1/nt), `s_waitcnt(0)` and
+  a barrier before the flag atomic.
+- **MFMA shape is free for bits if the k sequence is kept** (raw MFMA chains): bf16 -> fp32 chains with 16x16x16,
+  16x16x32 and 32x32x16 gave identical bits on M 32-64, N 64-128, K 64-128, inputs at scale 1 and 30; a 16-rows-
+  per-wave attention forward matched the 32-row build bitwise and cut VGPRs ~40%. In Triton,
+  `matrix_instr_nonkdim=32` does change bits (the score layout, and with it the reduction lane order, moves).
+- **256-VGPR cap at 512 threads.** A bf16 256x256 GEMM tile fits a one-tile-per-workgroup kernel without spills but
+  spilled 138 VGPRs inside a persistent worker loop; 128x256 fit. The tile's 136 KB of LDS also limits every role of
+  a multi-role launch to one workgroup per CU.
+- **Wide row reductions want the whole workgroup.** A 4096-wide row on one warp (64 elements per lane, two chained
+  wave reductions) ran ~1.5x slower than 16 warps per row.
+- **Split-KV decode is latency-bound per workgroup.** At ~2.8 TB/s (aiter ~5.8) the limit was waves in flight, not
+  program count or per-program overhead; split only below ~2 programs per CU. A merge over segments must not
+  load-then-merge per segment: split it by accumulator chunk with many segments' loads in flight (merge 102 -> 29 us).
+  Store split partials only for real rows (packed decode fills 4 of 64): 16x less workspace traffic.
+- **Decode stays bandwidth-bound at any batch.** Batch 256 x 2k decode ran ~6.2 TB/s with 25-50% MFMA row use:
+  each sequence has its own KV, so batch adds programs, not reuse. Head packing and enough programs matter more than
+  MFMA row utilization (exception: a shared prompt, as in GRPO).
+- **FlyDSL attention pre-scales Q by log2(e)/sqrt(D) and rounds to bf16** before the QK MFMA: with logits in the
+  hundreds the max error vs fp32 was 0.15-1.2 (Triton 0.015). Same on both sides of a train/infer pair, but worth
+  knowing.
+- **Matching a vendor kernel's structure is not enough.** A FlyDSL port of aiter's one-wave Gluon decode (2 K/V
+  buffers, nt DMAs, partial vmcnt waits) reached only parity with the dual-wave kernel; the rest was per-tile
+  instruction cost. Pitfalls on the way: backend `vmcnt(0)` before LDS reads (async LDS DMA fixes), LDS reads hoisted
+  above the waits (`sched_barrier(0)` fixes).
+
+## 10. Pitfall Checklist
 
 - Reusing CDNA3 32-bank LDS swizzle/padding — CDNA4 has 64 banks and a 1280 B (not 512 B) allocation block.
 - Treating 160 KiB LDS as "free" — large tiles still trade against occupancy; the 1280 B block rounding can demote a tier.
@@ -149,3 +188,5 @@ CDNA4 wavefronts are 64 lanes. Pick the cheapest primitive per pattern:
 - Masking MFMA lanes with EXEC — MFMA ignores it.
 - Comparing utilization against the wrong-generation peak table.
 - Chasing instruction-level tweaks before classifying memory- vs compute- vs stall-bound via the profiler.
+- Reading data another CU wrote in the same launch after a relaxed flag wait, with no acquire (§9).
+- Tuning the pipeline of a read-once stream before setting nt on its loads (§9).

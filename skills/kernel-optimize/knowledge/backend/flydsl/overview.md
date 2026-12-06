@@ -96,4 +96,4 @@ The backend ships kernels across the whole training/serving surface, so most tun
 | Multi-GPU | Cross-GPU collectives |
 | Deploying (graphs, repeated launch) | Host-side & deployment |
 
-Before changing a kernel, confirm the FlyDSL **correctness rules** in [`programming-model.md`](programming-model.md) — most "silent wrong result" bugs in this backend come from tracing semantics (loop unroll, view-cache dominance, branch-local definitions, element-vs-byte offsets) rather than from the optimization itself.
+Before changing a kernel, read the measured failures in [`pitfalls.md`](pitfalls.md) (stale compile cache, masked ops on max-size resources, persistent worker loops, autotuning queue-draining launches) and confirm the FlyDSL **correctness rules** in [`programming-model.md`](programming-model.md) — most "silent wrong result" bugs in this backend come from tracing semantics (loop unroll, view-cache dominance, branch-local definitions, element-vs-byte offsets) rather than from the optimization itself.

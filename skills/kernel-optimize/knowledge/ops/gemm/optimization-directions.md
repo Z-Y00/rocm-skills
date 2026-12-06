@@ -110,6 +110,15 @@ MoE GEMM produces per-expert partials that must be combined per token. This is t
   - Handle the empty-group case explicitly (skip launch / branch on zero rows).
   - Do not use static work partitioning that assumes each expert gets a fixed token count.
   - Validate every MoE round on a skewed distribution (e.g. top-1 with capacity factor, and a near-degenerate case where one expert takes ≥ 50% of tokens), not only the uniform layout. A gain that vanishes under skew is benchmark over-fit and must be rolled back.
+- **Bucket compile-time constants that follow per-step sizes.** An M-tile bound derived from the pool's total row count recompiled the kernel almost every step under real routing (-32% on the MoE block once rounded up to a multiple of 16).
+- **Config tables keyed on a runtime row count need a tolerant lookup.** Real routing gives `rows // experts` between the tuned keys, so exact lookup fell back to defaults for most production batches; a log-scale nearest key within a factor of sqrt(2) recovered the gain. Test midpoint row counts explicitly.
+- **Measured knobs (gfx1250 FlyDSL bf16 grouped GEMM, a few hundred tiles per expert):**
+  - Tile walk order is first-order: `group_m` 4-8 with an XCD band ≥ 256 cut a variable-K wgrad 24-51% (bit-identical); small bands were slower; band remaps can cost on large outputs at many rows, so sweep per output shape.
+  - Epilogue-heavy GEMMs (fp32 main_grad read-modify-write): a 128 x 128 x 64 tile at two workgroups per CU beat the 256 x 256 tile at one by 11-37%, and a persistent accumulate path then had nothing left to hide. A later knob the small tile could not take (LDS co-scheduling depth) reversed the win: re-sweep cheap knobs (`group_m` first) on the current keys before changing the tile.
+  - LDS-read / matrix-op co-scheduling depth is shape-family specific (fwd/dgrad vs accumulating wgrad): sweep it per op at every production row count.
+  - Transplanting keyed persistent multicast sets across expert counts can be refused by a constraint (e.g. a decode variant dropped above 32 experts): swap in the variant that launches and re-measure in a paired A/B (single-op sweeps had shown 2-4x the real gain).
+- **Gate config changes on an fp32 reference plus determinism**, not bit-identity to the untuned path; time in step mode (see [`../../methodology/measurement-and-diagnosis.md`](../../methodology/measurement-and-diagnosis.md)).
+- **Fused dispatch / GEMM / combine (Mega MoE):** see [`../moe/mega-moe.md`](../moe/mega-moe.md).
 
 ## 12. Occupancy & Register Budget
 

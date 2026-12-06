@@ -1,6 +1,6 @@
 # Optimization Process Specification
 
-Detailed optimization process for `kernel-optimize`. Enter this file after `../SKILL.md` has finished DEFINE_TARGET, PREPARE_ENVIRONMENT, and READ_HISTORICAL_TIPS — the campaign directory, `manifest.yaml`, and `quick_test_bench.py` are already in place.
+Detailed optimization process for `kernel-optimize`. Enter this file after `../SKILL.md` has finished DEFINE_TARGET, PREPARE_ENVIRONMENT, and READ_KNOWLEDGE — the campaign directory, `manifest.yaml`, and `quick_test_bench.py` are already in place.
 
 Parameter extraction, campaign directory structure, and project-specific build/test/benchmark commands live in `../SKILL.md` and the project skill, not here.
 
@@ -20,7 +20,7 @@ Before `BASELINE`, confirm the campaign state set up in `../SKILL.md`:
 
 - All `Input Parameters` (see `../SKILL.md`) are populated and recorded in `manifest.yaml`.
 - All `Prerequisite Information` (kernel source path, focused test/benchmark commands, quick command, benchmark output column names, rebuild requirements) is on hand or referenceable.
-- `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md` has been read once if it exists (lowercase the backend directory name).
+- The knowledge-base files routed by the target have been read once: `knowledge/ops/<op family>/`, `knowledge/hardware/<target_gpu>/kernel-implementation-notes.md`, `knowledge/backend/<target_backend_lower>/pitfalls.md` (lowercase the backend directory name) and `knowledge/methodology/measurement-and-diagnosis.md`.
 
 If anything is missing, return to `../SKILL.md` or the project skill to fill the gap before starting `round-1`.
 
@@ -286,7 +286,7 @@ Write the canonical round record to `<campaign_dir>/rounds/round-N/summary.md` (
 2. Immediately update `logs/optimize.md` (optimization history, current best, directions to try)
 3. Update current best
 4. If `git_commit=true`: git commit (see git integration specification below)
-5. If the round produced a reusable technical lesson, append a concise tip to `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`
+5. If the round produced a reusable technical lesson, add it to the knowledge-base file for its topic (`iteration_rules.mdc` Rule 4)
 
 `rounds/round-N/summary.md` and `logs/optimize.md` must be updated in the same VALIDATE round. Do not leave placeholders or defer the log update.
 
@@ -338,11 +338,11 @@ Rollback operations:
 2. Write `rounds/round-N/summary.md` and mark the round as rollback with the failure reason
 3. Immediately update `logs/optimize.md`, including the optimization history and verified ineffective directions
 4. Return to ANALYZE with a new direction; rollback is not, by itself, a campaign termination signal
-5. If the failed round exposed a reusable pitfall or signal, append a concise tip to `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`
+5. If the failed round exposed a reusable pitfall or signal, add it to the knowledge-base file for its topic (`iteration_rules.mdc` Rule 4).
 
-## Historical Experience Capture
+## Knowledge Capture
 
-After every completed round, follow iteration_rules.mdc Rule 4's "Reusable Technical Tips Capture" to decide whether to append a takeaway to `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`. Create missing directories on first use.
+After every completed round, follow iteration_rules.mdc Rule 4's "Reusable Technical Tips Capture" to decide whether the round taught something reusable. If so, add it to the knowledge-base file for its topic (GPU notes, backend pitfalls, op notes, numerics or methodology), editing an existing bullet when the result refines it, and commit and push it to the rocm-skills checkout.
 
 Recommended append format:
 

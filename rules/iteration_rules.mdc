@@ -30,7 +30,7 @@ These rules assume `SKILL.md` has already created a campaign directory at `agent
 
 - Per-round artifacts live under `<campaign_dir>/rounds/round-N/`
 - The running trend table lives at `<campaign_dir>/logs/performance_trend.md`
-- Before Round 1 starts, read `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md` if it exists
+- Before Round 1 starts, read the kernel-optimize knowledge routed by the target (see "Reusable Technical Tips Capture" below for the files): the op's notes, the GPU's implementation notes, the backend's pitfalls, and the methodology notes
 - The **active validation set** depends on the chosen validation level:
   - **quick validation** → all `representative_shapes`
   - **full validation** → all `target_shapes`
@@ -132,11 +132,17 @@ Every round MUST output `<campaign_dir>/rounds/round-N/summary.md` containing:
 
 After every completed round, whether **ACCEPTED** or **ROLLED BACK**, decide whether the round produced reusable knowledge worth preserving outside the current campaign.
 
-If yes, append a concise entry to:
+If yes, add it to the kernel-optimize knowledge base (`skills/kernel-optimize/knowledge/`, installed as a link into the rocm-skills checkout), in the file for its topic, not in a per-campaign file:
 
-`agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`
+| The lesson is about | File |
+|---|---|
+| Behavior of one GPU (ISA, memory system, occupancy, what its compiler emits) | `knowledge/hardware/<target_gpu>/kernel-implementation-notes.md` |
+| A backend / DSL / toolchain (compiler bug, API, cache, autotuner, lowering) | `knowledge/backend/<target_backend_lower>/pitfalls.md` |
+| An op's structure, tuning knobs or what did and did not pay | `knowledge/ops/<op family>/` (`optimization-directions.md`, or a topic file such as `ops/moe/mega-moe.md`); create the directory for a new op family |
+| Bitwise / numerical behavior | `knowledge/numerics/` |
+| Measuring, diagnosing, validating, or running a campaign | `knowledge/methodology/measurement-and-diagnosis.md` |
 
-If the path does not exist yet, create the missing directories and `tips.md`, then append the new entry.
+Read these files before Round 1 for the target (op, GPU, backend, methodology) so the first hypothesis benefits from them.
 
 Record a tip only when the round revealed something that is likely to help future campaigns, such as:
 
@@ -147,7 +153,7 @@ Record a tip only when the round revealed something that is likely to help futur
 - a profiler signal that maps cleanly to a useful action
 - a validation or measurement trick that saves future rounds
 
-Do **not** dump the full round summary into `tips.md`. Append only the reusable takeaway.
+Write one bullet: the takeaway in bold, then the signal that showed it (numbers, GPU, compiler / library version) so it can be re-checked. Put it under the section it belongs to; when it refines or contradicts an existing bullet, edit that bullet instead of appending a second one. Do **not** dump the round summary into the knowledge base. Commit the change to the rocm-skills checkout and push it (follow that repo's publishing rules: no unreleased hardware specs).
 
 ## Rule 5: Every Round Saves a Kernel Snapshot
 
@@ -392,9 +398,9 @@ When the campaign terminates, walk the accepted lineage and sum the round-level 
 
 The headline real-training improvement is `S_real + W_real`. If `headline_benchmark_gain - (S_real + W_real) > 1%`, that delta is benchmark-only inflation; call it out, do not ship it as the real-training number.
 
-### Tips file hygiene
+### Knowledge base hygiene
 
-In `agent/historical_experience/<gpu>/<op>/<backend>/tips.md`:
+In the knowledge base files:
 
 - Never describe a W2/W3 cache or a uniform-distribution GroupGemm trick as a useful technique. Record it as a known anti-pattern with "benchmark over-fit; do not retry."
 - For W1 tips, state the per-step real-training gain bound, not the benchmark number.
@@ -417,7 +423,7 @@ for round_n in range(1, max_rounds + 1):
        └─ ROLLBACK → revert to last accepted code, diagnose failure
     7. Write <campaign_dir>/rounds/round-N/summary.md with full analysis
     8. Save the kernel snapshot to <campaign_dir>/rounds/round-N/kernel_snapshot/
-    9. If this round produced a reusable lesson, append it to
-       agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md
+    9. If this round produced a reusable lesson, add it to the knowledge-base file for its topic
+       (Rule 4, "Reusable Technical Tips Capture")
     10. Update performance_trend.md
 ```

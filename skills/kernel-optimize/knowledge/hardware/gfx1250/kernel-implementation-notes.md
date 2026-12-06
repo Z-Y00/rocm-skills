@@ -32,6 +32,9 @@ that found it, so it can be re-checked on a new compiler.
 - **Heterogeneous tiles in one loop.** Unrolling extra tiles of a different kind spilled 38-123
   VGPRs, and the count swung with unrelated edits; one `scf.for` with uniform selects for base and
   mask spilled nothing.
+- **The right KV tile depends on waves per workgroup.** A 128-head (8-wave) workgroup ran 1.7x faster at 32 keys
+  per tile than at 64, while a 64-head workgroup preferred 64: sweep the tile per layout instead of "bigger when
+  divisible".
 - **Size every batch, stage or prefetch by VGPRs.** In every screen, one step past the best size
   spilled and ran ~2x slower. Check `.vgpr_count` / `.vgpr_spill_count` per configuration.
 
@@ -188,7 +191,22 @@ that found it, so it can be re-checked on a new compiler.
   histogram diff of the hottest loop) and [`tools/isa_seq.py`](../../../../../tools/isa_seq.py)
   (run-length op sequence).
 
-## 10. Pitfall Checklist
+## 10. Persistence, Prefetch and What Did Not Pay
+
+- **Persistent workgroups pay only where nothing else shares the CU.** Grid = CUs x WGs/CU carrying the next token's
+  q fragments and index octets through an outer loop hid the per-token prologue at 1 WG/CU (-8..-10%); at 2 WGs/CU
+  the sibling already hid it. The outer loop costs ~9% at one token per WG, so A/B against the non-loop kernel.
+  Gate it at build time on tiles per token (short rows only). Carrying 256 VGPRs of q through the loop near the cap
+  sent the build to spills and the tile loop +23%: check per-tile cycles of the same code at grid = T.
+- **L2 prefetch of the next item** (`global_prefetch`, SCOPE_DEV, after the last tile) cut a 1 WG/CU prologue ~40%
+  (forward -3%); at 2 WGs/CU it only added traffic (+4%), and on a kernel already at ~70% of copy bandwidth a
+  ~400 KB/CU prefetch made it 5-13% slower. Count bytes before hiding a prologue.
+- **Did not transfer from other kernels or GPUs:** paired waves sharing K/V fragments (10-25% slower); porting only
+  a hand-written kernel's TDM gather into a 2-waves/SIMD kernel (4-17% slower: the win was its hand-pipelined single
+  wave, not the loader); thresholded lazy rescale once a wave owns 32 heads (neutral: per-tile softmax is amortized);
+  `amdgpu-sched-strategy` alternatives; a second wave per SIMD for big-d attention (1.5x slower).
+
+## 11. Pitfall Checklist
 
 - Importing CDNA wave64 lane maps, MFMA shapes or MFMA scheduling ratios.
 - Trusting `torch` copy bandwidth or vendor GEMM numbers as the roofline.

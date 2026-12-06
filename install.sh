@@ -3,7 +3,7 @@
 #
 #   ./install.sh                 # user level: ~/.cursor/skills, ~/.cursor/rules
 #   ./install.sh --claude        # also ~/.claude/skills
-#   ./install.sh --project DIR   # project level: DIR/.cursor/{skills,rules}, DIR/agent/historical_experience
+#   ./install.sh --project DIR   # project level: DIR/.cursor/{skills,rules}
 #   ./install.sh --no-gpulock    # skip the gpu-lock skill
 #
 # The gpu-lock skill is the gpulock repository itself: cloned to $GPULOCK_HOME (default
@@ -73,10 +73,12 @@ install_skills() {  # install_skills <skills-dir>
 if [ -n "$PROJECT" ]; then
     install_skills "$PROJECT/.cursor/skills"
     for r in "$REPO"/rules/*.mdc; do link "$r" "$PROJECT/.cursor/rules"; done
-    if [ -e "$PROJECT/agent/historical_experience" ] && [ ! -L "$PROJECT/agent/historical_experience" ]; then
-        echo "kept $PROJECT/agent/historical_experience (a real directory); merge tips into $REPO/historical_experience by hand"
-    else
-        link "$REPO/historical_experience" "$PROJECT/agent"
+    # lessons now live in skills/kernel-optimize/knowledge/; drop the old historical_experience link
+    old="$PROJECT/agent/historical_experience"
+    if [ -L "$old" ]; then
+        case "$(readlink "$old")" in "$REPO"/*) rm "$old" && echo "removed $old (old link)";; esac
+    elif [ -d "$old" ]; then
+        echo "note: $old is no longer read; fold its tips into $REPO/skills/kernel-optimize/knowledge/ (iteration_rules Rule 4)"
     fi
 else
     install_skills "$HOME/.cursor/skills"

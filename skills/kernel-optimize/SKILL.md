@@ -7,7 +7,7 @@ description: AI-driven operator performance optimization framework. Defines the 
 
 This skill defines the **general-purpose operator optimization loop**, driving the agent to autonomously iterate toward hardware limits. It covers the prerequisite interface contract, campaign directory layout, the high-level loop, knowledge routing, and general principles for logging and stagnation handling.
 
-Project-specific source paths and build/test/benchmark commands live in the corresponding project skill; runtime profiling lives in the profiling skill. Operator-, hardware-, and backend-level tuning knowledge lives in this skill's in-repo knowledge base under [`knowledge/`](knowledge/); route into it by `target_op` / `target_gpu` / `target_lang` during ANALYZE (see the Knowledge Reference Table). It currently covers GEMM and Attention (`knowledge/ops/`), gfx942, gfx950 and gfx1250 (`knowledge/hardware/`), the FlyDSL backend and Triton pitfalls (`knowledge/backend/`), and batch-invariant numerics (`knowledge/numerics/`); for targets not yet covered there, draw on the agent's own knowledge.
+Project-specific source paths and build/test/benchmark commands live in the corresponding project skill; runtime profiling lives in the profiling skill. Operator-, hardware-, and backend-level tuning knowledge lives in this skill's in-repo knowledge base under [`knowledge/`](knowledge/); route into it by `target_op` / `target_gpu` / `target_lang` during ANALYZE (see the Knowledge Reference Table). It currently covers GEMM, Attention and fused MoE (`knowledge/ops/`), gfx942, gfx950 and gfx1250 (`knowledge/hardware/`), the FlyDSL backend and Triton pitfalls (`knowledge/backend/`), measurement and campaign practice (`knowledge/methodology/`), and batch-invariant numerics (`knowledge/numerics/`); for targets not yet covered there, draw on the agent's own knowledge.
 
 ## Prerequisite Information
 
@@ -58,7 +58,7 @@ During the DEFINE_TARGET phase, the user instruction + prerequisite information 
 ```text
 DEFINE_TARGET
   -> PREPARE_ENVIRONMENT
-  -> READ_HISTORICAL_TIPS
+  -> READ_KNOWLEDGE
   -> BASELINE
   -> [ANALYZE -> OPTIMIZE -> VALIDATE]  (iteration loop)
   -> REPORT
@@ -68,7 +68,7 @@ DEFINE_TARGET
 |-------|-----------|
 | **DEFINE_TARGET** | Organize user instruction + project skill information into structured parameters, confirm completeness, **confirm target with user before starting** |
 | **PREPARE_ENVIRONMENT** | Set up campaign directory, record metadata, and generate the quick validation script scaffold |
-| **READ_HISTORICAL_TIPS** | If `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md` exists, read it after PREPARE_ENVIRONMENT and before the first round |
+| **READ_KNOWLEDGE** | Read the knowledge-base files routed by the target (op, GPU, backend, methodology) after PREPARE_ENVIRONMENT and before the first round |
 | **BASELINE** | Record starting correctness and performance |
 | **ANALYZE** | Read code, profile, consult skill knowledge, generate optimization hypotheses |
 | **OPTIMIZE** | Implement a single primary hypothesis with small incremental changes |
@@ -255,25 +255,21 @@ Before publishing `## Final Report` in `logs/optimize.md`:
 - The `Real-training applicability audit` table is filled per Rule 11's re-attribution procedure (`S_real`, `W_real`, `R_real`), not copied from the headline benchmark number.
 - The inflation gap (`headline benchmark gain` minus `real-training-equivalent gain`) is reported. If the gap exceeds 1%, the report attributes it to benchmark-loop residual and recommends rollback rather than shipping the inflated headline.
 
-## READ_HISTORICAL_TIPS
+## READ_KNOWLEDGE
 
-After `PREPARE_ENVIRONMENT` finishes and before `round-1` starts, check whether a reusable tips file already exists for the same hardware / op / backend combination.
+After `PREPARE_ENVIRONMENT` finishes and before `round-1` starts, read what earlier campaigns learned for this target. All of it lives in this skill's [`knowledge/`](knowledge/), organized by topic (there are no per-campaign tips files):
 
-Use this path convention:
-
-`agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`
-
-Example:
-
-`agent/historical_experience/gfx950/gemm_fp8_blockwise/triton/tips.md`
+- the op: `knowledge/ops/<op family>/` (`overview.md`, `optimization-directions.md`, and topic files such as `ops/moe/mega-moe.md`);
+- the GPU: `knowledge/hardware/<target_gpu>/kernel-implementation-notes.md` (its field notes and pitfall checklist);
+- the backend: `knowledge/backend/<target_backend_lower>/pitfalls.md` (and `optimization-directions.md`);
+- always: [`knowledge/methodology/measurement-and-diagnosis.md`](knowledge/methodology/measurement-and-diagnosis.md);
+- for a kernel that must stay bitwise stable or ships to RL: `knowledge/numerics/`.
 
 Rules:
 
 - Normalize the backend directory name to lowercase, e.g. `TRITON -> triton`, `CK -> ck`
-- If the file exists, read it before BASELINE so the first hypothesis benefits from prior experience
 - Treat it as reusable guidance, not as a substitute for current measurements, profiling, or validation
-- If the first worthy lesson has no existing tips file yet, create the missing directories and `tips.md`, then append to it
-- After every completed round, if the round produced a reusable technical lesson, append a concise tip to this same file
+- After every completed round, if the round produced a reusable technical lesson, add it to the file for its topic as described in `iteration_rules.mdc` Rule 4 ("Reusable Technical Tips Capture"), then commit and push it to the rocm-skills checkout the skill is installed from
 
 ## Execution Environment
 
@@ -310,14 +306,14 @@ Read the corresponding skill as needed based on `target_lang`, `target_gpu`, and
 |---------------|-----------------|
 | Linear iteration contract + no benchmark over-fitting (hard rules) | [../../rules/iteration_rules.mdc](../../rules/iteration_rules.mdc) |
 | Optimization process and gating rules | [workflow/optimize-loop.md](workflow/optimize-loop.md) |
-| Operator-level anatomy / bottleneck model / optimization directions | [knowledge/ops/](knowledge/ops/) — `gemm/`, `attention/` (read each area's `overview.md` first, then `optimization-directions.md`; for attention also `math-optimizations.md`); for ops not yet covered, use the agent's own knowledge |
-| Backend / language-level tuning expression (Triton / HIP / CK / FlyDSL) | [knowledge/backend/](knowledge/backend/) — `flydsl/` (`overview.md` → `programming-model.md` → `optimization-directions.md`) and `triton/` (`overview.md`: how the AMD backend lowers a kernel and how to read what it compiled -> `optimization-directions.md` -> `pitfalls.md`); for HIP / CK draw on the agent's own knowledge until in-repo docs land |
+| Operator-level anatomy / bottleneck model / optimization directions | [knowledge/ops/](knowledge/ops/) — `gemm/`, `attention/` (read each area's `overview.md` first, then `optimization-directions.md`; for attention also `math-optimizations.md`), `moe/mega-moe.md` (fused dispatch / GEMM / combine); for ops not yet covered, use the agent's own knowledge |
+| Backend / language-level tuning expression (Triton / HIP / CK / FlyDSL) | [knowledge/backend/](knowledge/backend/) — `flydsl/` (`overview.md` → `programming-model.md` → `optimization-directions.md` → `pitfalls.md`) and `triton/` (`overview.md`: how the AMD backend lowers a kernel and how to read what it compiled -> `optimization-directions.md` -> `pitfalls.md`); for HIP / CK draw on the agent's own knowledge until in-repo docs land |
 | Batch invariance / bitwise train-infer match / deterministic reductions across batch shapes | [knowledge/numerics/batch-invariance.md](knowledge/numerics/batch-invariance.md) — read before touching any config, split or launch setting of a kernel that must stay bitwise stable |
 | RL kernel integration pitfalls (gradient precision, atomics, HIP graphs and capture-time bounds, strided inputs, `out=`, test coverage) | [knowledge/numerics/rl-kernel-pitfalls.md](knowledge/numerics/rl-kernel-pitfalls.md) — read before shipping a kernel to a rollout engine and a trainer |
 | Hardware budgets / occupancy / ISA notes / cross-generation diff | [knowledge/hardware/](knowledge/hardware/) — top-level `overview.md` for the cross-generation diff + porting, then per-generation `gfx942/`, `gfx950/`, `gfx1250/` (`overview.md` → `kernel-implementation-notes.md`) |
 | Profiling methods | Via the project skill, e.g. [../primus-turbo-develop/run_profile/tool-rocprof/SKILL.md](../primus-turbo-develop/run_profile/tool-rocprof/SKILL.md) |
 | Project code structure / build / test / benchmark / integration | Corresponding project skill, e.g., [../primus-turbo-develop/SKILL.md](../primus-turbo-develop/SKILL.md) |
-| Historical reusable tips | `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md` (if present) |
+| Lessons from earlier campaigns | In the topic files above; measuring, diagnosis and campaign practice in [knowledge/methodology/measurement-and-diagnosis.md](knowledge/methodology/measurement-and-diagnosis.md) |
 
 ## Logging and Lineage General Principles
 
@@ -329,7 +325,7 @@ The optimization process must maintain a structured, lineage-style history to su
 - Accepted versions must have clear hypotheses, validation results, and acceptance rationale
 - Logs serve both humans (can check progress at any time) and the agent (trace history to avoid repeated attempts)
 - Every round must update its own `rounds/round-N/summary.md`, and every VALIDATE round must keep that summary synchronized with `logs/optimize.md`
-- If a round reveals a reusable hardware / op / backend lesson, append a concise tip to `agent/historical_experience/<target_gpu>/<target_op>/<target_backend_lower>/tips.md`
+- If a round reveals a reusable hardware / op / backend lesson, add it to the knowledge-base file for its topic (`iteration_rules.mdc` Rule 4)
 - Logs and profiling results are stored in `agent/workspace/<campaign_name>/`
 - For detailed log format, see [`workflow/optimize-loop.md`](workflow/optimize-loop.md)
 
@@ -355,6 +351,6 @@ For detailed stagnation detection and direction-switching rules, see [`workflow/
 2. **Collect project information** (illustrative paths/commands below; the project skill provides the real ones) — kernel `primus_turbo/triton/gemm/gemm_fp8_kernel.py`; focused test `pytest tests/pytorch/ops/test_gemm_fp8.py -v -k "blockwise and TRITON"`; focused benchmark `PRIMUS_TURBO_GEMM_BACKEND=TRITON python benchmark/ops/training/bench_gemm_turbo.py --dtype fp8 --granularity blockwise`; scoring is `Forward TFLOPS` geomean with `Check` as the correctness gate; Triton → `repo-mode`, no rebuild.
 3. **DEFINE_TARGET** — `target_op=gemm_fp8_blockwise`, `target_backend=TRITON`, `target_gpu=gfx942`, `execution_mode=repo`, `performance_target=null`. Confirm key parameters with the user before starting.
 4. **PREPARE_ENVIRONMENT** — `git checkout -b optimize/gemm_fp8_blockwise_triton_gfx942_<date>`; create `agent/workspace/<campaign_name>/` with `logs/`, `profiles/`, `rounds/round-1/`; write `manifest.yaml`; generate `quick_test_bench.py` with placeholder `SHAPES`.
-5. **READ_HISTORICAL_TIPS** — read `agent/historical_experience/gfx942/gemm_fp8_blockwise/triton/tips.md` if present.
+5. **READ_KNOWLEDGE** — read `knowledge/ops/gemm/`, `knowledge/hardware/gfx942/kernel-implementation-notes.md`, `knowledge/backend/triton/pitfalls.md` and `knowledge/methodology/measurement-and-diagnosis.md`.
 6. **Optimization loop** — follow `workflow/optimize-loop.md`: BASELINE (`round-1`, full validation, select representative shapes, fill `quick_test_bench.py`), then ANALYZE → OPTIMIZE → VALIDATE rounds, each with `summary.md`, kernel snapshot, and trend update.
 7. **Acceptance** — hand back to the project skill for full tests, report review, and commit confirmation.

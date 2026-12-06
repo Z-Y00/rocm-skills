@@ -8,8 +8,10 @@ gfx942/gfx950 need restructuring, not a recompile.
 Read [`kernel-implementation-notes.md`](kernel-implementation-notes.md) next for per-subsystem
 guidance, measured behavior and FlyDSL recipes. The findings come from a 71-round sparse-MLA
 campaign ([AMD-AGI/Primus-Turbo#560](https://github.com/AMD-AGI/Primus-Turbo/pull/560)); the
-round-by-round evidence is in
-[`historical_experience/gfx1250/sparse_mla_fwd_bwd/flydsl/`](../../../../../historical_experience/gfx1250/sparse_mla_fwd_bwd/flydsl/).
+campaign-level lessons are in
+[`methodology/measurement-and-diagnosis.md`](../../methodology/measurement-and-diagnosis.md). The original
+round-by-round log (`historical_experience/gfx1250/sparse_mla_fwd_bwd/flydsl/tips.md`) is in this repo's git
+history.
 
 Absolute peak numbers are deliberately not listed here. Measure your own roofline with in-DSL
 microbenchmarks (see the notes, §9); `torch` copies and vendor GEMMs under-report this part.

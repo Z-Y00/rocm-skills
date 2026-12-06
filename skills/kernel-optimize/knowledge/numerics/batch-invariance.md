@@ -136,6 +136,17 @@ share its wave: 31 neighbors in a full prefill, none in a decode step, others in
 Fix: per-row trigger, unconditional accumulator multiply (factor exactly 1.0 when the row did not
 fire).
 
+Measured on the fork (MI355X, FlyDSL 0.3.4.1): keeping the wave-uniform branch but selecting per row
+(rows whose own tile max did not outrun their own reference take shift 0 / rescale 1 / reference kept)
+took all chunked-prefill and decode diffs to 0 at D = 64 / 128, with and without a window, for -1.8 to
++2.4% forward time. Random inputs never fire the rebase (reference = row max + 96), so every check
+passes on them: test with key norms growing along the sequence, or with a window (leading masked
+tiles). Split-KV inside the training forward (an outer reference / row sum / accumulator carried
+through the loop and merged at fixed absolute segment boundaries) matched decode on the first try once
+(a) each segment's first tile is scored without the previous reference shift, as a fresh program's
+prologue does, and (b) the merge uses plain IEEE ops (no fast-math), so two kernels cannot fuse it
+differently. Its cost is registers (D = 128 forward +32% at 1 wave/SIMD, +68% when it spilled at 2).
+
 ## KV blocks must be accumulated in increasing absolute key position
 
 A row's result depends on the **order** its key blocks are added, not only on the set. Two ways this

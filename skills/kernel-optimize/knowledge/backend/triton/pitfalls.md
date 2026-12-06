@@ -15,3 +15,15 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
   Use 32-bit offsets when the tensor has < 2^31 elements and select the 64-bit path with a constexpr.
 - **pytest in a root container on an NFS home** leaves root-owned `.pytest_cache`; run with
   `-p no:cacheprovider`.
+- **`matrix_instr_nonkdim=32` changes bits** (the score layout and the reduction lane order move), unlike raw MFMA
+  chains; treat it as a bit-changing knob in batch-invariant kernels.
+- **Bitwise match with eager PyTorch elementwise ops** needs every eager rounding step: `aten.tanh_backward` on
+  bf16 rounds `1 - t*t` before the product (3-ulp mismatches otherwise), and divisions need `div_rn`. A loss fused
+  into a cross entropy is bitwise only with the cross entropy's own reduction geometry (its block size fixes the
+  fp32 order).
+- **Lookup tables vs arithmetic:** a forward that reads a function of a bf16 input from a 65536-entry table indexed
+  by the bit pattern paid; in an elementwise backward the gathers cost more than the arithmetic.
+- **Head halves instead of reshapes:** rotate-half RoPE as a swap of two halves avoids reshapes with non-constexpr
+  shapes; several query groups of one token per program (4) beat one.
+- **Compile keys from per-step sizes** (constexprs following row totals or padded token counts) recompile every
+  step; bucket them.
