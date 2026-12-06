@@ -96,6 +96,11 @@ that found it, so it can be re-checked on a new compiler.
   stores where LDS had no room for a double stage.
 - **Deeper gather rings lost.** TDM LDS writes compete with operand reads; in-loop gathers cost
   ~7% even when nothing waited on them (TDM LDS writes plus random rows).
+- **Skip a wave's TDM load with the descriptor predicate, not a branch.** Group-0 word 0 is the load's predicate
+  (1 = enabled); `select`ing it per wave keeps the loop branch-free. A per-wave `if` around `tensor_load_to_lds`
+  in a 1024-VGPR mainloop split the scheduling region and spilled 9-13 VGPRs.
+- **Small TDM ops are cheap.** In an MX8 GEMM with 4 TDM ops per K step (two 32 KB tiles, two 1 KB scale blocks),
+  predicating the scale ops off gained ~1%: per-op overhead was not the limit, the tile bytes per CU were.
 
 ## 5. LDS
 
