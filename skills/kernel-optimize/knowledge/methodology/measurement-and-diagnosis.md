@@ -67,8 +67,14 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
 - **Loads-only vs compute-only tells bandwidth from latency.** On a block-scaled (MX8) GEMM the loads-only copy
   (no matrix ops) took 92-97% of the real time and the compute-only copy (no global loads) 72-77%: compute was
   already hidden under the load path. Then vary the reuse: 2x2 multicast cut the load path ~19% against none,
-  larger clusters did not help further, and a deeper pipeline (4 single-K stages vs 2 double-K) did: the load
-  path was latency / sync-bound, not bandwidth-bound, so prefetch distance and fewer sync points are the levers.
+  larger clusters did not help further, and a deeper pipeline (4 single-K stages vs 2 double-K) did: latency-
+  bound, not bandwidth-bound. But "loads-only" kept the LDS fragment reads and barriers, so it did not say which
+  latency: split it further before choosing a lever. A finer ladder on the same GEMM (vs the real kernel): no
+  workgroup barrier 0%, no cluster barrier +7% (slower), no LDS reads -11%, no TDM refills -15%, neither (WMMA
+  floor) -33%. The excess was LDS traffic, not global latency or sync, so L2 prefetch could not help (it did not).
+- **Remove half of a cost to tell latency from bandwidth.** Removing only the A (or only the B) fragment reads
+  gained 2-6%, all reads ~11%: not proportional to bytes (not bandwidth) and not one operand (not its bank
+  conflicts), so the cost was load latency exposed to the matrix ops while any reads remained.
 - **Ablate every stream, including the output store.** The "obvious" gather target was hidden and the store was
   not, more than once; an epilogue skipped in an ablation set turned out to be the largest cost.
 - **Ablation savings are not additive across rounds.** After any round that changes memory traffic, re-profile

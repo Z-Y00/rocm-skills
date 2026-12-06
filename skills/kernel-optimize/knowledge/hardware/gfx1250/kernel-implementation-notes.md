@@ -136,6 +136,10 @@ that found it, so it can be re-checked on a new compiler.
   -5% on a store-heavy loop.
 - **PC sampling puts idle time at the barrier.** 47% of samples at `s_barrier_wait`, but removing
   the barriers saved 2.6%: the barrier is where a wave books its wait. Confirm by removing it.
+- **Sync multicast clusters often.** In a 256x256 MX8 GEMM with 2x2 / 2x4 TDM multicast and a split
+  signal / wait workgroup barrier per K step, removing the workgroup barrier changed nothing, while removing the
+  steady-loop cluster barrier made it ~7% slower. A cluster barrier every 2 pipeline revolutions instead of 8:
+  dense -3.5%, grouped -1-1.5%, nothing slower; every revolution, 4 and 16 were worse than 2.
 
 ## 8. Cross-Lane
 
@@ -150,7 +154,9 @@ that found it, so it can be re-checked on a new compiler.
   threads, 4 x 16 B per thread) reached ~2.4x the copy bandwidth `torch.copy_` showed. The torch
   number had labelled a kernel "near the byte floor" at ~30% of the real one.
 - **Counters: validate before trusting.** rocprofv3 WMMA counters read 0 or misreported on a
-  known-count microbenchmark. Time microbenchmarks instead.
+  known-count microbenchmark. Time microbenchmarks instead. The SQ LDS counters (`SQ_INST_CYCLES_LDS`,
+  `SQ_INSTS_LDS`, `SQC_LDS_BANK_CONFLICT`, `SQC_LDS_IDX_ACTIVE`) and `SQ_INST_CYCLES_VALU_WMMA` also collected
+  without error but read 0 on every dispatch; `GRBM_GUI_ACTIVE` worked. Use ablated kernel copies for LDS questions.
 - **Per-wave cycle stamps.** `llvm.readcyclecounter` at phase boundaries, written to an output
   from one lane (others store to an OOB offset), split prologue / loop / epilogue cheaply. The
   counter is per SIMD: compare durations, not start times. Stamps do not fence VALU, so sub-phase
@@ -201,6 +207,14 @@ that found it, so it can be re-checked on a new compiler.
 - **L2 prefetch of the next item** (`global_prefetch`, SCOPE_DEV, after the last tile) cut a 1 WG/CU prologue ~40%
   (forward -3%); at 2 WGs/CU it only added traffic (+4%), and on a kernel already at ~70% of copy bandwidth a
   ~400 KB/CU prefetch made it 5-13% slower. Count bytes before hiding a prologue.
+- **No per-lane `global_prefetch` beside a TDM mainloop.** Prefetching the K step 1-4 steps past each TDM refill
+  into L2 (2 of 4 waves, 8 lines per lane per refill) made an MX8 GEMM 3.5-4x slower at every distance, also after
+  fixing the cache policy and the spills (below): the instructions themselves cost that much there. The policy
+  operand's bits 0-2 are the temporal hint (`1` = `TH_LOAD_NT`, not "non-speculative"), bits 3-4 the scope
+  (`2 << 3` = SCOPE_DEV with TH_LOAD_RT). Eight per-lane 64-bit addresses in a loop already at 1024 VGPRs spilled
+  ~30 VGPRs (scratch reloads + `s_wait_loadcnt` per refill); a uniform base plus one 32-bit lane offset (the
+  `global_prefetch_b8 v, s[..]` form) and a lane id re-read by inline asm (so LLVM cannot hoist the offsets)
+  brought it to 1 reload per revolution.
 - **Did not transfer from other kernels or GPUs:** paired waves sharing K/V fragments (10-25% slower); porting only
   a hand-written kernel's TDM gather into a 2-waves/SIMD kernel (4-17% slower: the win was its hand-pipelined single
   wave, not the loader); thresholded lazy rescale once a wave owns 32 heads (neutral: per-tile softmax is amortized);
