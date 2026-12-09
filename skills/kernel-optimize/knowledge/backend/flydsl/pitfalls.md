@@ -73,7 +73,10 @@ remaining CU pulling from atomic task queues).
 - **Do not autotune a launch that drains device-side queues.** The first trial empties the queues; later trials
   (and the real run) do no work. The Turbo/FlyDSL autotuner also points fd 1/2 at `/dev/null` on its first call,
   which hides device printf and Python stack dumps. Launch such kernels through the undecorated jit function
-  (`_compiled.fn(...)`) with fixed configs.
+  (`_compiled.fn(...)`) with fixed configs. The same goes for **any cross-rank launch that only some ranks may
+  call**: a rank that autotunes alone runs several trial launches (configs x rep) that each wait for peer data sent
+  once, so its first call hangs (gfx950 Mega post-norm backward: only the hot rank under skew took the dispatch-only
+  path; hidden in a bench that called it on every rank first, which cached the result).
 - **Register budget:** a bf16 256x256 tile (512 threads, 256-VGPR cap on gfx950) inside the persistent loop spilled
   138 VGPRs; the same tile in a one-tile-per-workgroup kernel spilled none, and a 128x256 tile in the loop spilled
   none. Check `.vgpr_spill_count` of the persistent build, not of the standalone tile.
