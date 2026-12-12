@@ -82,6 +82,13 @@ that found it, so it can be re-checked on a new compiler.
 
 ## 4. Tensor Data Mover (TDM)
 
+- **Copy memory within a GPU through the TDM, not the CUs.** On gfx1250 a CU copy (per-lane `buffer_load` /
+  `global_load` into VGPRs, then per-lane stores) is much slower than moving the same bytes with TDM
+  (`tensor_load_to_lds` / `tensor_store_from_lds`). This holds for any data movement in a kernel: staging, pool and
+  row gathers / scatters, and the local copies of dispatch / combine. Default to TDM for them. Treat a CU copy loop
+  as a bottleneck to remove, and do not take its bandwidth (or `torch.copy_`'s) as the byte floor. The per-lane
+  store below that beat TDM stores was a forced choice (no LDS room for a double stage), not a faster copy path.
+  Reported by the MI455X kernel team, 2026-12-12; re-check with a TDM-vs-CU copy microbenchmark on new toolchains.
 - **Row gathers by index.** TDM gathers rows straight into LDS (16-bit indices where the row
   count allows) and can pad LDS rows through the descriptor, avoiding 64-128 staging VGPRs of a
   register loader. The descriptor/API details are in
@@ -233,6 +240,7 @@ that found it, so it can be re-checked on a new compiler.
 
 - Importing CDNA wave64 lane maps, MFMA shapes or MFMA scheduling ratios.
 - Trusting `torch` copy bandwidth or vendor GEMM numbers as the roofline.
+- Copying memory within the GPU with CU loads / stores instead of the TDM (much slower; see §4).
 - Assuming a compiler upgrade is free under expert scheduling mode.
 - Batching operand loads that come from global memory.
 - Holding staged output tiles in VGPRs near 1024 VGPRs.
