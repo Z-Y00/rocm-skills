@@ -89,6 +89,11 @@ that found it, so it can be re-checked on a new compiler.
   peer) is much slower. Treat a CU copy loop on a cross-GPU path as a bottleneck to remove, and do not take its
   bandwidth as the link's. Reported by the MI455X kernel team, 2026-12-12; re-check with a TDM-vs-CU peer-copy
   microbenchmark on new toolchains.
+- **TDM is per wave: give each wave its own LDS buffer and its own rows.** gfx1250 runs 32-lane waves, so code
+  written around 64-lane "warps" (copy warps, CDNA ports) runs each warp as two waves that do not stay in step. With
+  one LDS row buffer per 64-lane warp, one wave TDM-loaded its next row while the other was still storing the current
+  one from the buffer: a few percent of the rows landed wrong (Mega MoE dispatch, dx 28.9 dB vs > 30). One copy unit
+  per wave (own rows, own buffer) fixed it and doubled the rows in flight.
 - **Row gathers by index.** TDM gathers rows straight into LDS (16-bit indices where the row
   count allows) and can pad LDS rows through the descriptor, avoiding 64-128 staging VGPRs of a
   register loader. The descriptor/API details are in

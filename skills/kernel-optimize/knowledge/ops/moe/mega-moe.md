@@ -33,6 +33,10 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   registers) and 64 combine CUs took it to within 7% of stock.
 - **Spread a segment's fold under skew.** Under skewed routing a few segments held all fold rows on 2 blocks each;
   8 parts per segment cut the skewed stage2 forward 14.6 -> 10.6 ms (stock 9.4).
+- **Move the cross-GPU rows with TDM** (gfx1250): the dispatch's per-warp CU copy of each token row to the peer,
+  replaced by a TDM load into an LDS row and a system-scope TDM store (DeepEP v2's timed redo against queue
+  evictions; `tensor_wait(0)` before the flags), cut the MoE block fwd+bwd 2.3% (overlapped post-norm stage2) and
+  1.7% (separate), every shape, skewed routing most (-2 to -5%). See the gfx1250 notes §4 (per-wave units).
 - **Use the tuned standalone dgrad GEMM.** Turbo's default grouped GEMM was 1.6x slower than FlyDSL's NN grouped
   kernel on the post-norm dgrad.
 - **Bucket the compile-time M-tile bound** (it followed the pool's row total and recompiled every step): -32% on the
