@@ -33,7 +33,10 @@ GPU-specific compiler behavior is in `hardware/<gpu>/kernel-implementation-notes
   program's own slot of a workspace.
 - **A descriptor built from a VGPR value becomes a waterfall loop.** A raw DMA descriptor whose base came from a
   vector load produced 160 readfirstlane/saveexec waterfall loops. If the value is uniform, pin it with
-  `readfirstlane` (Turbo: `_readfirstlane_i32`).
+  `readfirstlane` (Turbo: `_readfirstlane_i32`). It hides in derived values too: a paged decode tile's descriptor
+  (page base + key count, the count from a vector-loaded sequence length) put a waterfall around each of 32 K/V DMAs
+  per two tiles (128 `v_readfirstlane`, 32 `s_and_saveexec` in the hot loop); readfirstlaning base (i64) and record
+  count cut small-batch decode 15% (MI355X, FlyDSL 0.3.4.1). Count `s_and_saveexec` in the hot loop.
 - **`num_records = 0` is a free switch.** Loads return zeros and stores drop with no memory traffic: use it to
   cancel a speculative prefetch on the last iteration without an `scf.if`, and to ablate memory streams.
 
