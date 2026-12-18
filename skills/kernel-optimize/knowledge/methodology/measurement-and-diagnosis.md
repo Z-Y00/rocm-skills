@@ -28,7 +28,9 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   dominate; a small fused op read ~2x its trace time).
 - **Rebaseline after moving nodes, drivers or compilers.** Two nodes of the same model differed by ~2%; keys tuned on
   a pre-production node lost on the production one; a compiler bump cost ~5% with the same source. Re-validate
-  every tuned key on the node the numbers will be reported from.
+  every tuned key on the node the numbers will be reported from. Campaign rounds run as separate cluster jobs
+  land on different nodes: long-context decode cases moved 7-14% between jobs with an unrelated change (MI355X,
+  FlyDSL paged decode, 32k keys, batch 16-256). Decide each round on a same-job A/B against the accepted code.
 - **Host cost counts.** Per-call host work (cumsums, metadata kernels) dominated short decode kernels; measure with
   metadata recomputed per call. A cache keyed on tensor identity hides that cost and never hits in training.
 
@@ -64,6 +66,9 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   to an OOB offset instead); a gather where every slot reads one row is an L2 hotspot; reused fragments can make
   chains identical and merged (count matrix ops in the ablated ISA); closures built in a loop late-bind the loop
   variable (bind it as a default).
+- **Warm vs cold in a graph tells memory from instruction latency.** Replay one call on the same pages (L2-hot) and
+  calls on disjoint pages (cold) in HIP graphs: a small-batch paged decode read 40.8 vs 40.9 us, and pre-touching
+  the pages before the kernel saved nothing, so its time was the per-tile instruction chain, not the loads.
 - **Loads-only vs compute-only tells bandwidth from latency.** On a block-scaled (MX8) GEMM the loads-only copy
   (no matrix ops) took 92-97% of the real time and the compute-only copy (no global loads) 72-77%: compute was
   already hidden under the load path. Then vary the reuse: 2x2 multicast cut the load path ~19% against none,
