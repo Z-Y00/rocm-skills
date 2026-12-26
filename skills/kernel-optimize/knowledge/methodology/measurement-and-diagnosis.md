@@ -31,6 +31,13 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   every tuned key on the node the numbers will be reported from. Campaign rounds run as separate cluster jobs
   land on different nodes: long-context decode cases moved 7-14% between jobs with an unrelated change (MI355X,
   FlyDSL paged decode, 32k keys, batch 16-256). Decide each round on a same-job A/B against the accepted code.
+- **Bandwidth ceilings: sweep a stream kernel with the op's exact traffic, then hold the best config.** For a
+  memory-bound op, a copy of its access mix with the math removed (same streams, widths, NT hints) over packs in
+  flight, block size and grid layout gives the reachable ceiling; time the best config back to back for seconds to
+  rule out a cold-start number. A plain copy or read-only sum over- or under-states a mixed read / write op.
+- **Window-edge overcounts in per-step trace breakdowns.** A profiler window of N `ProfilerStep` markers can hold N+1
+  launches of a once-per-step kernel (the optimizer): dividing by N overstated it 1.5x. Count per-step kernels'
+  launches before dividing; per-micro-batch kernels are unaffected.
 - **Host cost counts.** Per-call host work (cumsums, metadata kernels) dominated short decode kernels; measure with
   metadata recomputed per call. A cache keyed on tensor identity hides that cost and never hits in training.
 

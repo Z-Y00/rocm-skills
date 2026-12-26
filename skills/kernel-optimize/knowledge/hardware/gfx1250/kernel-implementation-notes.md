@@ -149,6 +149,17 @@ that found it, so it can be re-checked on a new compiler.
   buffer spanned under ~2 GB; 2.3 GB chunks got no speedup. Sweep the size to find the knee.
 - **Chunk per-workgroup work in multiples of the CU count** when LDS pins 1 WG/CU (wave
   quantization cost ~8%).
+- **Streaming kernels: map consecutive lanes to consecutive 16 B packs.** A multi-tensor fused Adam (5 fp32/bf16
+  streams, 30 B/element) gave each lane 8 contiguous elements as two 16 B loads at `i` and `i+4` (lanes 32 B apart,
+  each instruction half of a 1 KB span): ~82% of a hand-written stream kernel with the same traffic. Lane-contiguous
+  packs a block stride apart cut its time 10% (~96% of that ceiling on a 64 GB set). More packs in flight (2 -> 4),
+  bigger chunks per block and dropping a per-block barrier then changed nothing (HIP, ROCm 10.4 nightly, 2026-12).
+- **FLAT vs global addressing did not matter for a bandwidth-bound stream.** Pointers loaded from an int64 address
+  table compile to `flat_load/store_b128`; casting them to `address_space(1)` gave `global_*_b128` with the same
+  time, bit-exact. Check the ISA, but do not expect bandwidth from it.
+- **Huge footprints stream slower.** The same Adam kernel sustained ~5% less bandwidth over a 252 GB working set
+  (16e9 elements over 5 streams) than over 64 GB, with its first pass after allocation as fast as the small set;
+  likely address translation. Measure ceilings on the real footprint.
 
 ## 7. Barriers and Waits
 
