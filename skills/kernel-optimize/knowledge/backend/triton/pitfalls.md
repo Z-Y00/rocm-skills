@@ -27,3 +27,6 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
   shapes; several query groups of one token per program (4) beat one.
 - **Compile keys from per-step sizes** (constexprs following row totals or padded token counts) recompile every
   step; bucket them.
+- **Loop pipelining: `tl.range(num_stages=...)` vs a hand prefetch is per kernel.** In a persistent row loop (gfx1250,
+  Triton 3.9) the pipeliner with 3 stages beat a register prefetch of the next row by 13 % for a light row body and
+  lost by 12 % for a heavier one (2 stages: no gain). Sweep both; select per constexpr variant.

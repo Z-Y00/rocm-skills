@@ -35,6 +35,9 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   memory-bound op, a copy of its access mix with the math removed (same streams, widths, NT hints) over packs in
   flight, block size and grid layout gives the reachable ceiling; time the best config back to back for seconds to
   rule out a cold-start number. A plain copy or read-only sum over- or under-states a mixed read / write op.
+- **Cross-check a compiled baseline against the training trace.** A `torch.compile` region timed alone ran ~2x
+  slower than the same kernel in the proxy trace (others matched within ~10 %): project gains from the trace's
+  per-call time when they disagree, and say so.
 - **Window-edge overcounts in per-step trace breakdowns.** A profiler window of N `ProfilerStep` markers can hold N+1
   launches of a once-per-step kernel (the optimizer): dividing by N overstated it 1.5x. Count per-step kernels'
   launches before dividing; per-micro-batch kernels are unaffected.
@@ -54,6 +57,10 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
 - **Judge a rounding-order change against fp32, not another bf16 kernel.** A lazy rescale dropped SNR vs a Triton
   oracle from 57-83 to 52-62 dB but moved only 53.8 -> 53.4 dB vs fp32 (cap 55.6 dB for bf16 output): the oracle
   shared the rounding that was removed. Same for delta = rowsum(P∘dP) (dsink went 55 -> 127 dB vs fp32).
+- **Replacing a `torch.compile` region: gate against the eager formula, not the compiled output.** Inductor keeps a
+  fused region's bf16 intermediates in fp32, so a kernel with the eager (HF) roundings differs from it on up to a
+  quarter of the elements; against an fp64 reference with those roundings it matched the eager formula's errors (see
+  `ops/norm/optimization-directions.md` §3). Scale ulp errors of a cancelling sum by the terms' magnitude.
 - **Bit-exact against the previous round's snapshot** when the change should not touch the math: it catches races
   and indexing bugs that SNR gates miss, and confirms an untouched path (identical ISA).
 - **ulp gates are ill-posed after cancellation** (RoPE outputs): use mismatch rate + SNR + max |d| <= 2 bf16 ulps
