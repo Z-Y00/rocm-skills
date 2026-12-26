@@ -22,6 +22,9 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   must be filtered by kernel name (operand-setup kernels also pass a cycle threshold and misalign the chunks).
   Low-precision (MX8) GEMMs ran at the same clock as bf16 ones or higher, so their gap to a projection was
   kernel efficiency, not power.
+- **Ablations and diagnostics rotate inputs too.** A "without probs" variant timed on one input set while the real
+  path rotated three read 25 % faster than it was (cache-resident inputs) and suggested the data path already beat a
+  reference; with rotation it was at par. Give every timed variant the same input rotation.
 - **Fresh allocations.** Reusing one output buffer across timing iterations skews store-heavy kernels by 6-10%;
   a sweep that clones multi-GB outputs between timings inflated the default's time by ~30%.
 - **Small ops: device time from a trace,** not CUDA events around the Python call (launch and autograd overhead

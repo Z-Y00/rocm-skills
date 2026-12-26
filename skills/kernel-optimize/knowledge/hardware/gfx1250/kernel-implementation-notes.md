@@ -154,6 +154,11 @@ that found it, so it can be re-checked on a new compiler.
   each instruction half of a 1 KB span): ~82% of a hand-written stream kernel with the same traffic. Lane-contiguous
   packs a block stride apart cut its time 10% (~96% of that ceiling on a 64 GB set). More packs in flight (2 -> 4),
   bigger chunks per block and dropping a per-block barrier then changed nothing (HIP, ROCm 10.4 nightly, 2026-12).
+- **Row-gather kernels: size the rows in flight by VGPRs, not by the maximum fan-in.** A MoE unpermute holding 8
+  source rows x 2 packs of loads in flight took 96 VGPRs (occupancy 10 waves / SIMD); 4 rows: 64 VGPRs, occupancy 16,
+  -22 % time; 2 rows at 4 waves x 4 packs another -3 % (tokens average ~2.7 routed rows, so most of the 8 slots
+  idled). Loading speculative / clamped rows to stay branch-free cost more than the exact load counts saved (HIP,
+  ROCm 10.4 nightly, 2026-12).
 - **FLAT vs global addressing did not matter for a bandwidth-bound stream.** Pointers loaded from an int64 address
   table compile to `flat_load/store_b128`; casting them to `address_space(1)` gave `global_*_b128` with the same
   time, bit-exact. Check the ISA, but do not expect bandwidth from it.
