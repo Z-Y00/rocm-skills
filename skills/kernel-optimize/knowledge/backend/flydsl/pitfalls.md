@@ -14,6 +14,12 @@ GPU-specific compiler behavior is in `hardware/<gpu>/kernel-implementation-notes
   Two code versions run in one container can reuse the first one's binary: a "passing" variant was the old kernel
   (confirmed). A/B code versions with `FLYDSL_RUNTIME_ENABLE_CACHE=0` and a fresh `FLYDSL_RUNTIME_CACHE_DIR` per
   variant, or in separate containers.
+  Mechanism (`_jit_function_cache_key`): the key hashes the `@flyc.jit` launcher's source plus the same-dir functions
+  named in the launcher's own `co_names` / closure. A `@flyc.kernel` defined *inside* the launcher is neither, so
+  everything it calls (a shared tile function, an `ep_intranode` helper) is outside the key; even the launcher
+  module's other code is. Check: two trees' cache dirs with identical `<launcher>_<hash>/<args>.pkl` names will serve
+  each other's binaries. Confirm what ran from `FLYDSL_DUMP_IR=1 FLYDSL_DEBUG_DUMP_ASM=1` ISA (e.g. count the
+  instruction the change introduces). Over a shared cache such an A/B reads "parity" whatever the change does.
 - **Compile-time constants from per-step sizes recompile every step.** A grouped GEMM's M-tile bound (from a MoE
   pool's total row count) was a constexpr, so nearly every training step compiled a new kernel; in a multi-rank job
   ranks compiling different variants stalled each other until an NCCL watchdog fired. Rounding it up to a multiple
