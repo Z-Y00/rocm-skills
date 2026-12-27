@@ -88,6 +88,17 @@ remaining CU pulling from atomic task queues).
 
 - **`fx.Stream(None)` launches on the legacy null stream.** Pass the torch stream explicitly
   (`stream=torch.cuda.current_stream()`), or side-stream overlap silently serializes.
+- **Steady-state host cost of a cached launch is the key, not the AOT cache.** Through a `flyc.compile`d object a
+  launch is its argument fills (one `ptr_fill` / `pack_into` per tensor) plus `hipModuleLaunchKernel`; Primus-Turbo's
+  `run_launcher` adds a per-call key over every argument (~6 us for ~30 arguments, 2026-12 container CPU). A caller
+  key built from what it already holds (its Constexpr values + the few dtypes / unit-stride axes that can vary) via
+  `run_compiled` cut a 4-rank DeepEP dispatch by ~15% of its host time; verify such keys against `launch_key` in
+  tests. The FlyDSL AOT cache (flydsl >= 0.5 + an aiter with `aot_cache`) only saves each process's first trace:
+  flydsl 0.5.5 vs 0.3.4.1 gave the same per-call host time.
+- **Around a host-bound launch sequence, the torch plumbing costs more than the launches.** In a DeepEP dispatch
+  (3 FlyDSL launches) `torch.cuda.Event` record / wait + `record_stream` on the current stream (no-ops for ordering)
+  and `with torch.cuda.stream(s)` where `s` is already current (~5 us each: `current_stream()` walks
+  `_get_device_index`) were ~30% of the host time; skipping them when launch stream == current stream is bit-exact.
 
 ## 6. Reading What Was Compiled
 
