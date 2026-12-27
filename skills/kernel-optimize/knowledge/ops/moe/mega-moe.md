@@ -42,6 +42,16 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
 - **Bucket the compile-time M-tile bound** (it followed the pool's row total and recompiled every step): -32% on the
   MoE block; see [`../../backend/flydsl/pitfalls.md`](../../backend/flydsl/pitfalls.md) §1.
 
+- **Spread each dispatch task's rows over all copy units** (gfx1250 TDM dispatch): tasks (one expert to one rank,
+  ~58 rows at Muse EP4) are shorter than a rank's copy units, and handing each task out from unit 0 gave the first
+  units one serial row round trip per expert (64 in a row) while the rest idled. Starting each task at the unit its
+  send offset points at: dispatch-only -22%, proxy step -1.3%, bit-identical.
+- **XCD-banded tile order in the fused kernels** (the grouped GEMM's `xcd_band`, over a run-time tile count): the
+  gathered-A Mega tile -4%, fused dispatch + GEMM -5%, proxy step -0.5%, bit-identical. Of the shared grouped GEMM's
+  persistent-multicast schedule this was the piece that paid for Mega's 256x256 per-tile launch.
+- **Padded-pool wgrad merge: skip the padding runs, one program per row block.** The merge copied the padding rows
+  into one shared scratch run and redid its 2G - 1-bound search per 256-byte column slice: -38% merge, step -0.9%.
+
 ## 3. What Did Not Pay (and why)
 
 - **Moving the L2 GEMM into the fused GEMM + combine with the norm there** (gfx1250): removed the compiles but cost
@@ -68,6 +78,12 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   at flush points instead of at the DMA's issue point left chunk 1's half 0 pending until the end of iteration 0,
   but iteration 1 reads it before any barrier: wrong, nondeterministic GEMM output. Found by deferring one operand
   half at a time (`sync0` / `sync1` switches) while the immediate-write variant stayed correct.
+
+- **A persistent tile walk for the Mega tile** (gfx1250, 256x256, one workgroup per CU, per-tile launch otherwise):
+  +5-10% alone (static walk and a dynamic tile counter alike); with the next tile's k-tile 0 prefetched during the
+  epilogue (C staged in buffer 1, free when the k-tile count is even) back to the per-tile launch, not below; B
+  multicast clusters on top, and per-tile A / B multicast clusters, within ~1%. The hardware's dynamic workgroup
+  placement already overlaps a tile's prologue with the previous tile's epilogue at 1 workgroup per CU.
 
 ## 4. Correctness and Measurement
 
