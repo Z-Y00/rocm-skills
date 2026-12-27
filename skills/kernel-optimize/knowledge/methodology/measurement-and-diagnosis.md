@@ -64,6 +64,14 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   fused region's bf16 intermediates in fp32, so a kernel with the eager (HF) roundings differs from it on up to a
   quarter of the elements; against an fp64 reference with those roundings it matched the eager formula's errors (see
   `ops/norm/optimization-directions.md` §3). Scale ulp errors of a cancelling sum by the terms' magnitude.
+- **Replacing eager routing ops bit for bit: reproduce torch.topk's tie order, the reduce order and no FMA.** For a
+  fused MoE routing kernel (sigmoid top-8 of 256): `scores.sum(-1)` over [T, 8] fp32 summed as
+  `((s0+s1)+(s2+s3))+((s4+s5)+(s6+s7))`; `torch.sigmoid` = `1/(1+exp(-x))` with OCML's `exp` (`tl.sigmoid` differed
+  on 7-24 % of elements); `torch.topk(sorted=True)` = a stable merge sort then `bitonicSortKVInPlace` with 32 slots
+  (k = 8), which reorders equal values — a table over the 2^(k-1) tie patterns, built by replaying the network,
+  matched 18k tie-heavy rows (the order of the k ones of a 0/1 map is its all-tied entry, not ascending); and Triton's
+  default FP contraction (FMA) broke the written-out backward on rare rows until `enable_fp_fusion=False`
+  (ROCm torch 2.17, Triton 3.9, gfx1250, 2026-12).
 - **Bit-exact against the previous round's snapshot** when the change should not touch the math: it catches races
   and indexing bugs that SNR gates miss, and confirms an untouched path (identical ISA).
 - **ulp gates are ill-posed after cancellation** (RoPE outputs): use mismatch rate + SNR + max |d| <= 2 bf16 ulps
