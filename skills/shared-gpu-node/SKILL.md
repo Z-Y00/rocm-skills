@@ -10,7 +10,7 @@ The locking rules themselves are in the **gpu-lock** skill (`gpulock`, installed
 the practices around it, learned running kernel campaigns and training proxies over ssh.
 
 - **Background + lock + timeout.** Run
-  `ssh node '~/.local/bin/gpulock run -g 0 -n "<what>" -- docker exec <ctr> timeout 900 <cmd> > <log> 2>&1; echo EXIT $?'`
+  `ssh node '~/.local/bin/gpulock run -g 0 -n "<what>" -- docker exec -e HSA_COREDUMP_PATTERN=/dev/null <ctr> timeout 900 <cmd> > <log> 2>&1; echo EXIT $?'`
   in the background, then poll the log in windows of at most 15 minutes. Tell the user who holds or
   waits for the GPU while you wait (`gpulock status`). Read every `REMINDER` line in the output.
 - **Check the container's mounts first**
@@ -27,6 +27,13 @@ the practices around it, learned running kernel campaigns and training proxies o
   `Permission denied (publickey)` on a healthy node is worth one retry before assuming lost access.
 - **snap docker** cannot read hidden directories or `/tmp` on the host: use non-hidden paths
   under `$HOME`. Watch free space on NFS homes.
+- **Disable GPU core dumps.** A GPU memory fault (`HSA_STATUS_ERROR_EXCEPTION`) makes ROCm write a GPU core file
+  per faulting process into the working directory, about 1 GB each on large-HBM GPUs. One faulting multi-GPU
+  benchmark wrote ~416 GB and filled a shared node's root disk. Pass `-e HSA_COREDUMP_PATTERN=/dev/null` to
+  every `docker exec` / `docker run` that touches a GPU (by default, in every job script, not only after a
+  crash), and `ulimit -c 0` for CPU core files. Check `df -h /`
+  before long series, and remove `gpucore.*.gpu` files a crashed run left behind; they are root-owned when
+  written in a container, so delete them through `docker exec <ctr> rm`.
 - **Never `pkill -f <pattern>`** on a shared node: patterns easily match your own ssh session or
   other users' jobs. Kill by PID, and only your own processes. Never reset a GPU.
 - `__pycache__` written by root inside a container cannot be deleted from the host; it is
