@@ -1,6 +1,6 @@
 ---
 name: rccl-sdma
-description: Run, verify and measure RCCL copy-engine (SDMA) collectives on AMD Instinct GPUs (MI355X / gfx950), mainly FSDP and distributed-optimizer parameter AllGather in Primus (Megatron, TorchTitan, Flux). Covers how RCCL picks the copy-engine path, the switches and prerequisites, multi-node network settings, how to prove the copy engines are really used, measurement method, and the silent fallbacks that make a run look normal while staying on RCCL kernels. Use when enabling, debugging or benchmarking SDMA / CE collectives, or when an SDMA run shows no change.
+description: Run, verify and measure RCCL copy-engine (SDMA) collectives on AMD Instinct GPUs (MI355X / gfx950), mainly FSDP and distributed-optimizer parameter AllGather in Primus (Megatron, TorchTitan, Flux). Covers how RCCL picks the copy-engine path, the switches and prerequisites, multi-node network settings, how to prove the copy engines are really used, measurement method, and the silent fallbacks that make a run look normal while staying on RCCL kernels. Also covers HIP peer copies (hipMemcpyAsync / hipMemcpyPeerAsync) and Primus-Turbo DeepEP's SDMA path: how to tell which engine a copy used (AMD_LOG_LEVEL=4, KFD counters), copy-vs-GEMM interference, and why kernel-driven SDMA latency stays exposed. Use when enabling, debugging or benchmarking SDMA / CE collectives or peer copies, or when an SDMA run shows no change.
 ---
 
 # RCCL copy-engine (SDMA) collectives
@@ -98,6 +98,43 @@ and report bus bandwidth `bytes * (n-1)/n / time`.
 - Inter-node bandwidth on a shared fabric can drop for minutes (we saw 65 vs 360 GB/s on the same
   node pair minutes apart). Run a short kernel AllGather bandwidth check before a long comparison
   and gate on it.
+
+## HIP peer copies and DeepEP's SDMA path
+
+The same engines are reachable without RCCL: `hipMemcpyAsync` / `hipMemcpyPeerAsync` between GPUs, and
+Primus-Turbo DeepEP V2's kernel-driven SDMA (`Buffer(v2_sdma=V2SdmaConfig(...))`). Learned on gfx1250:
+
+- **Which engine a HIP peer copy uses: `AMD_LOG_LEVEL=4`.** ROCclr logs every copy from `rocblit.cpp`:
+  `HSA Copy copy_engine=0x1, ... size=..., forceSDMA=1, engineOp=D2D/P2P` means ROCclr handed it to an SDMA
+  engine (`hsa_amd_memory_async_copy_on_engine`). Bracket the copies with markers in the script and
+  `sed -n '/START/,/END/p'` the log; level 4 is very verbose.
+- **That log line alone is not proof.** It is identical under `HSA_ENABLE_SDMA=0`: the override acts one
+  layer lower, in ROCr, which then runs the copy with its own internal blit kernels. Confirm with a second
+  check: the per-process KFD SDMA counter (`/sys/class/kfd/kfd/proc/<pid>/sdma_<gpu_id>`, see above), or a
+  bandwidth A/B against `HSA_ENABLE_SDMA=0` (the SDMA path was ~2.8x faster for 60 MB peer copies).
+- **rocprofv3 cannot tell them apart.** `--kernel-trace --memory-copy-trace` lists only memory-copy
+  records in both modes; ROCr's internal blit kernels do not appear in the kernel trace.
+- **Interference with compute is small.** A compute-bound bf16 GEMM next to a backlog of peer copies
+  (60 MB to each of 3 peers) slowed by only 1-2%, on SDMA and on blit alike. So when GEMMs slow down
+  next to communication (we saw ~13% on grouped GEMMs next to DeepEP), suspect the communication
+  *kernels* (spinning flag polls, long residency) before raw copy traffic.
+- **Benchmark method:** time each GEMM with its own event pair and queue the copies first so they run
+  under every timed GEMM. Timing whole stream spans from one Python process driving several GPUs
+  includes host-launch gaps and gave nonsense (GEMMs "faster" next to copies).
+- **DeepEP V2 kernel-driven SDMA:**
+  - The combine is already bulk: per peer, one copy per `combine_chunk_rows` block (packets of at most
+    4 MB), plus the weights and a fence.
+  - The dispatch posts one packet per routed row, because each receive slot is the row followed by its
+    metadata. Packing rows and metadata into separate regions allows one copy per run of consecutive
+    routed tokens. That cut packets about 10x but barely changed the step.
+  - Fences cost more than packets: each fence stalls the engine until the copies before it finish.
+    Fewer fences helped more than fewer packets.
+  - The kernel posts the copies and then waits in-kernel for its final "sent" fence before exiting, so
+    its input can be reused. The kernel therefore holds its stream for the whole transfer, and SDMA
+    latency stays exposed even when the host is ahead (the a2a-overlap schedule). To tolerate SDMA
+    latency, decouple: post and exit, with the "sent" wait moved to the next reuse and arrival detected
+    by the consumer; or host-issued `hipMemcpyAsync` on the comm stream, with an event or
+    `hipStreamWriteValue32` flag.
 
 ## Debugging hangs
 

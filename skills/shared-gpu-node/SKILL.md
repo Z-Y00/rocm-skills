@@ -35,7 +35,12 @@ the practices around it, learned running kernel campaigns and training proxies o
   before long series, and remove `gpucore.*.gpu` files a crashed run left behind; they are root-owned when
   written in a container, so delete them through `docker exec <ctr> rm`.
 - **Never `pkill -f <pattern>`** on a shared node: patterns easily match your own ssh session or
-  other users' jobs. Kill by PID, and only your own processes. Never reset a GPU.
+  other users' jobs. Kill by PID, and only your own processes. Never reset a GPU. The same trap hides in
+  `for p in $(pgrep -f "<job script>"); do kill $p; done` run through `ssh node '...'`: the remote
+  `bash -c` command line contains the pattern too, so the loop kills its own session halfway. Look the
+  PIDs up first (`ps -u $USER -o pid,cmd`, `gpulock status`), then kill those exact PIDs in a second command.
+  To cancel a job still queued in gpulock, kill its job script and its `gpulock run` process (both yours),
+  then check `gpulock status`.
 - `__pycache__` written by root inside a container cannot be deleted from the host; it is
   harmless (Python recompiles when the source is newer).
 - **Never change sources a running job imports.** Copying edited files into a checkout while a benchmark from that
