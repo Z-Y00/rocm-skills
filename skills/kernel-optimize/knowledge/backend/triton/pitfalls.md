@@ -22,7 +22,11 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
   into a cross entropy is bitwise only with the cross entropy's own reduction geometry (its block size fixes the
   fp32 order).
 - **Lookup tables vs arithmetic:** a forward that reads a function of a bf16 input from a 65536-entry table indexed
-  by the bit pattern paid; in an elementwise backward the gathers cost more than the arithmetic.
+  by the bit pattern paid; in an elementwise backward the gathers cost more than the arithmetic. Pack what the
+  backward needs into one int32 entry (two bf16 results) and give it parallelism: the fused soft-cap + cross-entropy
+  gradient (4096 x 202112 logits, one program per row) was -11 % from one packed gather alone, -11 % from splitting
+  each row over 4 programs alone, and -29 % from both (gfx1250, Triton 3.9). Build the table with the kernel's own
+  formula so a lookup gives the same bits.
 - **Head halves instead of reshapes:** rotate-half RoPE as a swap of two halves avoids reshapes with non-constexpr
   shapes; several query groups of one token per program (4) beat one.
 - **Compile keys from per-step sizes** (constexprs following row totals or padded token counts) recompile every
