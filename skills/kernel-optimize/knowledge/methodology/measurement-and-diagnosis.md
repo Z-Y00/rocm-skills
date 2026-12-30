@@ -82,6 +82,12 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
 - **Bitwise replacement of eager ops needs every eager rounding step** (e.g. `aten.tanh_backward` rounds `1 - t*t`
   to bf16 before the product; divisions need `div_rn`). When the reference library's rounding varies by version,
   detect the mode and check the fused path once against the path it replaces at first use.
+- **A self-gated fusion can be off without a trace: confirm it runs in the real job.** A fused soft-cap + cross
+  entropy that keeps the original path when its preconditions fail was off for weeks: a library upgrade made its
+  enabling patch return early (TE now built the gradient itself), and the training schedule with all-to-all overlap
+  (Megatron's combined 1F1B) calls the model's `_postprocess` without `forward()`, where the switch was set. Neither
+  path logged a mismatch. Grep the run log for the fusion's "in use" line and the trace for its kernel names; a
+  profile still showing the unfused kernels is the cue (Muse Spark LM head, gfx1250, 2026-12).
 
 ## 3. Attributing Cost Before Building
 

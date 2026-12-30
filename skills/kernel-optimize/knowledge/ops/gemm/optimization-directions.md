@@ -12,6 +12,11 @@ The tile shape and MFMA atom are the dominant levers — they fix dynamic MFMA c
 - **Pick the widest-K MFMA atom that divides the K-loop.** Fewer, wider-K issues mean fewer dynamic MFMAs for the same work. On gfx942 the widest BF16/FP16 forms are `32x32x8` (K=8) and `16x16x16` (K=16); on gfx950 they widen to `32x32x16` and `16x16x32`, roughly halving the MFMA count of a fixed K-loop. INT8 reaches K=32 (gfx942) / K=64 (gfx950).
 - **Choose the atom before everything else.** It pins the A/B/C/D lane layout, hence the LDS tile layout, the swizzle formula, and the epilogue re-tile. Re-choosing it later invalidates all of them.
 - **Tile-size trade-off.** Bigger tiles raise arithmetic intensity and reuse but cost LDS and registers; cross an occupancy boundary and you lose a wave. Sweep `tile_m / tile_n / tile_k` as a single config dimension (this counts as one round), and re-check register/LDS pressure at each point.
+- **Skinny-N GEMMs (MoE router: tokens x hidden x experts): tile N too, not "one row block x all of N".** One
+  program per 32-token block holding all 256 experts gave 128 programs for 4096 tokens, each streaming the whole
+  weight: ~1/4 of the matrix-core rate. 64 x 64 tiles (rows of one expert block adjacent, 3 stages) were -42 % on
+  gfx1250 (Triton 3.9, bf16x3 FP32-weight router, K = 8192) and **bit-identical**: the tile changes no output's
+  k-order as long as BLOCK_K and the per-k-block dot sequence stay. At 64 experts the same change was within noise.
 - **Operand broadcast for small-K / grouped tiles.** The MFMA `CBSZ`/`ABID` fields broadcast one A-block across peer blocks and `BLGP` swizzles B, so a shared operand is not re-loaded from LDS/VGPR. Useful when K is tiny or several output blocks share an operand.
 
 ## 2. MFMA Operand Layout & Preshuffle
