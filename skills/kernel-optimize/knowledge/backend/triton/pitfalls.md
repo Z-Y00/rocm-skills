@@ -48,3 +48,9 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
   (no `s_waitcnt vmcnt(0)` before it), and a scalar atomic runs in one wave, so its release covers only that wave's
   stores. With `num_warps > 1`, each wave must wait first, e.g.
   `tl.inline_asm_elementwise("s_waitcnt vmcnt(0)", "=v,0", [x], dtype=tl.int32, is_pure=False, pack=1)` before the barrier.
+- **A branch-free `tl.where` on a whole accumulator tile costs a VALU pass every loop step.** A split-K fold written as
+  `total = tl.where(last, total + acc, total); acc = tl.where(last, 0.0, acc)` inside the K loop compiled to ~40
+  `v_cndmask` + 16 `v_add` per step next to 64 MFMAs (ieee 64 x 64 x 64, gfx950), though `last` held once per 8 steps.
+  A uniform scalar `if last:` around the fold was up to 1.25x faster at large M with identical bits (1-stage loop, so
+  nothing to pipeline across the branch). Also drop K masks when `K % BLOCK_K == 0` (an `EVEN_K` constexpr).
+
