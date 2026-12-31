@@ -107,6 +107,12 @@ When K is large relative to M·N, a single block under-fills the device; split K
   config chosen on K = 7168 alone lost 6-8% there.
 - **Separate reduction kernel.** For MoE/expert partials, a downstream reduction kernel that merges per-expert accumulators (or atomic-add row accumulation) is acceptable instead of an in-kernel cross-CTA barrier — but it must run after all producer launches complete.
 
+- **Weight gradient of a skinny layer: transpose it into the split-K shape.** For a router `y = x @ W^T`, `W [N, K]`
+  with N <= 512, `dW = dy^T @ x` is `[N, K]` with a reduction over all M tokens: few output tiles, each with a very
+  long K loop. Computing `x^T @ dy` (`[K, N]`) puts the token reduction on the split-K axis of the skinny-N path and
+  returns its transpose: 2-15x faster at M 1024-16384 (MI355X, FP32), still deterministic (fixed split points).
+  Choose by the weight's shape only, so the choice never depends on the batch.
+
 ## 9. Skinny / Small-M GEMM (decode, output projection)
 
 When `M` is tiny (≤ ~16–32) and N·K are large, the generic 2D warp decomposition wastes waves on M.

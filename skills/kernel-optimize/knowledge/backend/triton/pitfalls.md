@@ -53,4 +53,7 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
   `v_cndmask` + 16 `v_add` per step next to 64 MFMAs (ieee 64 x 64 x 64, gfx950), though `last` held once per 8 steps.
   A uniform scalar `if last:` around the fold was up to 1.25x faster at large M with identical bits (1-stage loop, so
   nothing to pipeline across the branch). Also drop K masks when `K % BLOCK_K == 0` (an `EVEN_K` constexpr).
+- **AMD Triton knobs that did nothing for FP32 (`input_precision="ieee"`) dots on gfx950 (Triton 3.8):** `kpack=2`
+  (bit-identical, same time), `TRITON_HIP_USE_ASYNC_COPY=1` and `TRITON_HIP_USE_BLOCK_PINGPONG=1` (best configs and
+  times within +-1% over 64-256 tiles, 4-8 warps, 1-3 stages). Do not spend a round on them for FP32 MFMA kernels.
 
