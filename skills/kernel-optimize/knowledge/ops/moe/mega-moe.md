@@ -85,7 +85,26 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   multicast clusters on top, and per-tile A / B multicast clusters, within ~1%. The hardware's dynamic workgroup
   placement already overlaps a tile's prologue with the previous tile's epilogue at 1 workgroup per CU.
 
+- **Where the fused GEMM's gap to the tuned standalone grouped GEMM comes from** (gfx1250 bf16, Muse latent MoE
+  shapes, ~512-1024 rows per expert; one-GPU micro-benchmarks, every variant bitwise equal): of the fused dispatch +
+  GEMM launch's ~17% over the tuned standalone, ~9 points are the standalone's persistent-cluster stack (persistent
+  tiles, store / next-tile k-tile 0 overlap at the seam, cross-k-step prefetch, TDM dealing, 2x4 multicast; multicast
+  alone 2.4-5%), ~1.3 the LDS co-scheduling depth (3 vs 1), ~2 the Mega tile's own pipeline against the plain
+  standalone one, 1-3 the TDM gather of A (4 with 32-bit indices), the rest the dispatch workgroups sharing the
+  launch. Tile walk order, wave grid (4x2 vs 2x2), dispatch CU share and the per-expert flag waits are noise. The
+  stack's members only pay together (the standalone refuses most single removals), which is why porting one of them
+  at a time into the Mega tile did not pay.
+- **A fused GEMM + combine with fold-before-push keeps the combine as a tail.** A fold chunk needs every local route
+  of its tokens, and those sit in pool blocks across the whole pool, so the chunk's last block finishes near the
+  GEMM's end; lead combine workgroups mostly wait and take CUs from the GEMM (+7% at 64 of them).
+
 ## 4. Correctness and Measurement
+
+- **Time the Mega tile with the fused kernels' settings.** The standalone Mega tile launcher used by the tile tests
+  runs `issue_first` and `lds_cosched` off, ~5% slower than the tile as the fused launches run it (both on).
+- **Decompose a fused launch with ablations, not subtraction.** "fused - comm-only" suggested the GEMM + combine
+  tile ran at the standalone speed; a micro-benchmark of the dense tile showed it +11-14% slower. Ablate in the
+  kernel (skip a wait, drop a role) or time the tile alone.
 
 - **dW1 race in a variable-K tile:** the pipeline prefetched gathered rows past the group and pulled stale data into
   L2; mask row indices past the group to the out-of-span sentinel.
