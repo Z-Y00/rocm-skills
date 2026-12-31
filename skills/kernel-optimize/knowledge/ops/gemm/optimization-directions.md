@@ -93,6 +93,11 @@ When K is large relative to M·N, a single block under-fills the device; split K
   tiles and M <= 2048 here) and fused mode otherwise; split mode with 32 x 64 tiles at M >= 4096 lost to fused
   (each program only 4 K steps, 147 KB LDS: one workgroup per CU). Bits and the mode rule: see
   [`../../numerics/batch-invariance.md`](../../numerics/batch-invariance.md).
+- **FP32 MFMA tiles at large M: give LDS to waves, not to the pipeline.** A 64 x 64 x 128 `ieee` (FP32 MFMA)
+  router tile with 2 stages used 131 KB LDS (one workgroup per CU); 64 x 64 x 64 with 1 stage (32 KB) was 0.59x the
+  time at M = 16384, K = 7168, N = 256 (MI355X, Triton 3.8: 944 -> 556 us). The best `ieee` configs at M >= 4096
+  all had `num_stages` 1 or 3 with small BLOCK_K; pick per M bucket, and check small-K shapes (K = 2048-2880) too: a
+  config chosen on K = 7168 alone lost 6-8% there.
 - **Separate reduction kernel.** For MoE/expert partials, a downstream reduction kernel that merges per-expert accumulators (or atomic-add row accumulation) is acceptable instead of an in-kernel cross-CTA barrier — but it must run after all producer launches complete.
 
 ## 9. Skinny / Small-M GEMM (decode, output projection)

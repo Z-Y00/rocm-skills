@@ -110,6 +110,21 @@ Method that found it (reuse it for any kernel): run the same inputs through a gr
 configs, compare outputs bitwise, and print equivalence classes; compare secondary outputs (LSE)
 separately to localize the difference. Then enforce the rule in the config code.
 
+## Which Triton GEMM knobs change bits (measured)
+
+FP32-operand router GEMM (`tl.dot` into an fp32 accumulator, `matrix_instr_nonkdim=16`, MI355X, Triton 3.8),
+fused split-K kernel, 532 configs (BLOCK_M / BLOCK_N 32-128, BLOCK_K 32-128, 4 / 8 warps, 1-3 stages), compared
+bitwise:
+
+- `input_precision="ieee"` and bf16 operands (`a.to(bf16)`, one dot): **every** config gave the same bits, BLOCK_K
+  included. The MFMA chain adds k in the same order whatever the tiling. Tile, warps, stages and BLOCK_K are free
+  scheduling knobs per M bucket.
+- `input_precision="bf16x3"` and a hand-written bf16x6 (several dots per K step): BLOCK_K 32 / 64 vs 128 changes the
+  bits, and so do some tile / warp mixes (only 100-132 of ~500 configs matched). Fix BLOCK_K per model and re-check
+  every tile change.
+
+Sweep the configs against the accepted output bitwise, keep the matching ones, and pick per bucket among those.
+
 ## Pin the MFMA instruction shape
 
 The MFMA instruction (16x16xK vs 32x32xK) sets the per-element accumulation granularity, so it must

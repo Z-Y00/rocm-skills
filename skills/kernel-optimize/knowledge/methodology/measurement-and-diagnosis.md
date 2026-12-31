@@ -47,6 +47,13 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
 - **Host cost counts.** Per-call host work (cumsums, metadata kernels) dominated short decode kernels; measure with
   metadata recomputed per call. A cache keyed on tensor identity hides that cost and never hits in training.
 
+- **A config sweep must launch exactly what the launcher will.** A sweep that called the kernel directly ran a
+  bf16x6 tile with 2 stages (160 KB LDS) and found 0.72x; the launcher clamps that path's stages to its LDS budget
+  (1 stage), and the adopted config was +5-7%. Route sweep launches through the same clamps, or read the compiled
+  `num_stages` / `shared` back.
+- **Noise floor for microsecond kernels.** Identical code moved 0.4-0.7 us (6-10% of a 6 us decode GEMM) between
+  processes in one job; gate regressions on both a relative and an absolute threshold (here >= 5% and >= 1 us).
+
 ## 2. Correctness Gates
 
 - **Reference accuracy plus determinism, not bit-identity to the previous config.** A candidate config (tile,
