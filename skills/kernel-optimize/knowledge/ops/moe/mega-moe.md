@@ -94,6 +94,12 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   launch. Tile walk order, wave grid (4x2 vs 2x2), dispatch CU share and the per-expert flag waits are noise. The
   stack's members only pay together (the standalone refuses most single removals), which is why porting one of them
   at a time into the Mega tile did not pay.
+- **A persistent GEMM does not survive sharing the GPU with the dispatch.** Bound for a fused launch on the tuned
+  persistent grouped GEMM: the dispatch-only launch on a side stream issued first, the standalone GEMM on the main
+  stream. It hid only a quarter of the dispatch and was slower than the per-tile fused Mega launch (+7% L1 fwd,
+  +24% L2 dgrad): with 1 workgroup per CU, the workgroups on the CUs the dispatch holds start late and the static
+  partition waits for them. Keep per-tile launches where comm shares the launch; the persistent stack fits only
+  launches whose comm runs after the GEMM (GEMM + combine).
 - **A fused GEMM + combine with fold-before-push keeps the combine as a tail.** A fold chunk needs every local route
   of its tokens, and those sit in pool blocks across the whole pool, so the chunk's last block finishes near the
   GEMM's end; lead combine workgroups mostly wait and take CUs from the GEMM (+7% at 64 of them).
