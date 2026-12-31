@@ -43,7 +43,7 @@ torch copy. Measured on gfx1250 (MI455X), Triton 3.9 and FlyDSL 0.3.4.1, Muse Sp
   norms over 8192 do not (a Triton 2-pass kernel over 32-row panels to make the column copy was latency-bound: 2.8x
   the norm + quantize pair at 256 programs x 4 warps). For the o_norm gate (per-head norm x sigmoid gate), a Triton
   kernel writing the copies only matched norm + quantize (the column copy's transpose and cross-warp token max cost
-  ~20 us of a 66 us kernel, 301 VGPRs); a producer stage in the FlyDSL MXFP8 quantize kernel (TDM loads of x and the
+  ~30 % of that kernel's time and tripled its VGPRs); a producer stage in the FlyDSL MXFP8 quantize kernel (TDM loads of x and the
   gate view, the norm in LDS, then its own row / column phases with `ds_load_tr16`) was -36 % vs the pair (gfx1250,
   [8192, 8192], 2026-12).
 
