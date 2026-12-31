@@ -186,3 +186,13 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   out_int32=True)` after a stable sort builds row pointers with no host sync (`bincount` syncs); int16 keys halve
   the radix passes when the key range allows. Several inverses over slices of one map come from one sort with
   composite keys `slice * num_rows + row`.
+- **A sweep harness that re-implements the launcher drifts silently.** A config sweep that prepared operands itself
+  (pre-split planes, mask flags) kept doing so after the launcher changed: for four sweeps one precision's kernel read
+  a bf16 plane as the fp32 operand and no K-mask flag was passed, so the tables picked from it were wrong (a SPLIT
+  "losing at decode" was really 0.85x faster). Drive candidate configs through the launcher's own preparation
+  code, and assert that the launcher's default config reproduces the launcher's bits before timing anything.
+- **When a choice changes the result bits and its best value depends on the workload, ship it as a user setting
+  plus a tuner.** For a split-K width that trades decode latency against large-batch traffic, an env var with
+  tuned tables per value and a script that times the user's shapes weighted by calls per size beats any fixed
+  default.
+
