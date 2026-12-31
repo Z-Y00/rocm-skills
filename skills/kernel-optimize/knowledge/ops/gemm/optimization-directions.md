@@ -89,10 +89,17 @@ When K is large relative to M·N, a single block under-fills the device; split K
   points k = s * 512 (set by the precision, never by M), a fresh fp32 accumulator per split and an in-order fold took
   the FP32 (`ieee`) router at M = 1 from 78.9 to 10.4 us (DeepSeek-V3 7168 x 256; hipBLASLt 8.1, not batch
   invariant) and the decode geomean to 0.34x over four routers, with training sizes 0.91x (MI355X, Triton 3.8).
-  Run split mode (one program per tile and split, partials, fold kernel) for small-M tiles with a long K (<= 512
-  tiles and M <= 2048 here) and fused mode otherwise; split mode with 32 x 64 tiles at M >= 4096 lost to fused
-  (each program only 4 K steps, 147 KB LDS: one workgroup per CU). Bits and the mode rule: see
+  Split mode (one program per tile and split, partials, fold kernel) with small tiles, 1 warp and 1 stage won at
+  every M up to 8192 once tuned (ieee 0.63x of fused at M = 3072-8192; the partials are num_splits x M x N fp32,
+  <= 176 MB): its earlier loss at M >= 4096 came from a 32 x 64, 3-stage tile (147 KB LDS, one workgroup per CU, 4 K
+  steps per program), not from the mode. Fused mode stays best at M = 16384. Bits and the mode rule: see
   [`../../numerics/batch-invariance.md`](../../numerics/batch-invariance.md).
+- **Pick M buckets with a DP over a dense sweep, not by hand.** Sweep (mode, tile, warps, stages) over ~17 M values
+  and several shapes, then choose bucket bounds and one config per bucket minimizing the summed log time ratio,
+  constrained to bit-identical configs and a per-case cap (<= 3% worse than the accepted kernel). For the FP32
+  router GEMM this found 7-9 buckets per precision and 0.78x at M >= 700 over a hand-set 4-bucket table (MI355X).
+  At 6-9 us the noise (up to 10% for identical configs) exceeds the differences: keep decode rows unless a sweep
+  repeats the win.
 - **FP32 MFMA tiles at large M: give LDS to waves, not to the pipeline.** A 64 x 64 x 128 `ieee` (FP32 MFMA)
   router tile with 2 stages used 131 KB LDS (one workgroup per CU); 64 x 64 x 64 with 1 stage (32 KB) was 0.59x the
   time at M = 16384, K = 7168, N = 256 (MI355X, Triton 3.8: 944 -> 556 us). The best `ieee` configs at M >= 4096
