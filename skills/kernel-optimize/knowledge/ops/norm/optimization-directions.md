@@ -38,6 +38,15 @@ torch copy. Measured on gfx1250 (MI455X), Triton 3.9 and FlyDSL 0.3.4.1, Muse Sp
   the gated residual. For row-resident norms, start in Triton; FlyDSL pays where the kernel needs explicit LDS / TDM
   control or cross-row reductions with partial buffers (the backward's weight gradients).
 
+- **A norm that feeds an MXFP8 GEMM: emit the GEMM's copies from the producer, not bf16.** The column copy needs
+  32-row blocks, so only producers whose reduction fits a tile fuse well: per-head norms (64-wide heads) do, row
+  norms over 8192 do not (a Triton 2-pass kernel over 32-row panels to make the column copy was latency-bound: 2.8x
+  the norm + quantize pair at 256 programs x 4 warps). For the o_norm gate (per-head norm x sigmoid gate), a Triton
+  kernel writing the copies only matched norm + quantize (the column copy's transpose and cross-warp token max cost
+  ~20 us of a 66 us kernel, 301 VGPRs); a producer stage in the FlyDSL MXFP8 quantize kernel (TDM loads of x and the
+  gate view, the norm in LDS, then its own row / column phases with `ds_load_tr16`) was -36 % vs the pair (gfx1250,
+  [8192, 8192], 2026-12).
+
 ## 3. Numerics
 
 - **Match the eager formula's roundings, not Inductor's.** Inductor keeps bf16 intermediates of a fused region in
@@ -46,6 +55,12 @@ torch copy. Measured on gfx1250 (MI455X), Triton 3.9 and FlyDSL 0.3.4.1, Muse Sp
   HF roundings it is as good or better on the mean; its max error equals the eager formula's (a tie of the rounded
   intermediate flipped by fp32 vs fp64 moves the product by up to ~2 ulps). Gate on "not worse than max(compiled,
   eager)" for the max and "not worse than compiled" for the mean.
+- **Reproducing a Triton kernel's bits in another DSL: read its LLIR / ISA, not its source.** With Triton's default
+  FP fusion, `tl.sum(x * x)` over 8 per-thread elements compiles (gfx1250, Triton 3.9) to a tree whose leaves are
+  `fma(x0, x0, x2 * x2)` (LLVM fuses the left product of each `fadd(fmul, fmul)`), then DPP `row_xmask` 4 / 2 / 1;
+  `tl.rsqrt` is the raw `v_rsq_f32`; `tl.sigmoid` is `1 / (1 + exp2(x * -log2 e))` with an exact division. A FlyDSL
+  stage written as that op sequence (explicit `fx.fma`, FlyDSL does not contract on its own) matched bit for bit
+  over 64M elements including zero rows and saturated gates. Dump both offline (below) and diff the op sequences.
 - **ulp metrics after a cancelling sum** (`alpha * res + beta * post`) need the terms' magnitude as the scale, or a
   single near-zero output reads as 10^5 ulps.
 

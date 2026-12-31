@@ -195,4 +195,9 @@ notes (counters, cycle stamps, clocks) are in `hardware/<gpu>/kernel-implementat
   plus a tuner.** For a split-K width that trades decode latency against large-batch traffic, an env var with
   tuned tables per value and a script that times the user's shapes weighted by calls per size beats any fixed
   default.
-
+- **Compile for gfx1250 without a GPU to read layouts and ISA** (when the GPU queue is long): Triton
+  `triton.compile(ASTSource(fn, signature, constexprs, attrs={(i,): [["tt.divisibility", 16]]}),
+  target=GPUTarget("hip", "gfx1250", 32), options={"num_warps": w})` then `asm["ttgir" | "llir" | "amdgcn"]` (pass the
+  divisibility attrs, or the layouts are unvectorized and wrong); FlyDSL with `HIP_VISIBLE_DEVICES=` `COMPILE_ONLY=1
+  ARCH=gfx1250 FLYDSL_DUMP_IR=1 FLYDSL_DUMP_DIR=...` (fake pointers via `flyc.from_c_void_p`, stream 0) dumps
+  `21_llvm_ir.ll` / `22_final_isa.s`. Register counts, layouts and op sequences match the runtime compile.
