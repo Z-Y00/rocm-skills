@@ -1,6 +1,6 @@
 ---
 name: rccl-sdma
-description: Run, verify and measure RCCL copy-engine (SDMA) collectives on AMD Instinct GPUs (MI355X / gfx950), mainly FSDP and distributed-optimizer parameter AllGather in Primus (Megatron, TorchTitan, Flux). Covers how RCCL picks the copy-engine path, the switches and prerequisites, multi-node network settings, how to prove the copy engines are really used, measurement method, and the silent fallbacks that make a run look normal while staying on RCCL kernels. Also covers HIP peer copies (hipMemcpyAsync / hipMemcpyPeerAsync) and Primus-Turbo DeepEP's SDMA path: how to tell which engine a copy used (AMD_LOG_LEVEL=4, KFD counters), copy-vs-GEMM interference, and why kernel-driven SDMA latency stays exposed. Use when enabling, debugging or benchmarking SDMA / CE collectives or peer copies, or when an SDMA run shows no change.
+description: Run, verify and measure RCCL copy-engine (SDMA) collectives on AMD Instinct GPUs (MI355X / gfx950), mainly FSDP and distributed-optimizer parameter AllGather in Primus (Megatron, TorchTitan, Flux). Covers how RCCL picks the copy-engine path, the switches and prerequisites, multi-node network settings, how to prove the copy engines are really used, measurement method, and the silent fallbacks that make a run look normal while staying on RCCL kernels. Also covers HIP peer copies (hipMemcpyAsync / hipMemcpyPeerAsync) and Primus-Turbo DeepEP's SDMA path: how to tell which engine a copy used (AMD_LOG_LEVEL=4, KFD counters), copy-vs-GEMM interference, why kernel-driven SDMA latency stays exposed, and why a host-copy dispatch kernel still convoys with persistent GEMMs under the a2a overlap. Use when enabling, debugging or benchmarking SDMA / CE collectives or peer copies, or when an SDMA run shows no change.
 ---
 
 # RCCL copy-engine (SDMA) collectives
@@ -135,6 +135,27 @@ Primus-Turbo DeepEP V2's kernel-driven SDMA (`Buffer(v2_sdma=V2SdmaConfig(...))`
     latency, decouple: post and exit, with the "sent" wait moved to the next reuse and arrival detected
     by the consumer; or host-issued `hipMemcpyAsync` on the comm stream, with an event or
     `hipStreamWriteValue32` flag.
+- **Host copy does not take the dispatch off the CUs: persistent GEMMs convoy behind it.** With DeepEP's
+  host copy (rows moved by `hipExtMemcpyBatchAsync` on the copy engines), the dispatch kernel still launches
+  (tens of workgroups) for the metadata sends, the landed-count / block-flag waits and the cross-rank
+  handshake. Alone it is short, but under the a2a overlap it co-ran with the LM-head dgrad, a persistent
+  GEMM (one workgroup per CU, fixed tiles each), and the cost was CU *residency* plus the rendezvous, not
+  copy traffic:
+  - On the rank whose host was slightly late, the GEMM reached the GPU first and held every CU, so that
+    rank's dispatch could not launch its workgroups until the GEMM ended.
+  - The other ranks' dispatch kernels sat on their CUs spinning for that rank. Their GEMM workgroups for
+    those CUs started only when the dispatch ended: the dgrad took ~2x, the dispatch ~10x+ its solo time.
+  - Signature: GEMM time ~= solo time + overlap with the comm kernel (the residual was a few % of solo);
+    disappears with the overlap off, and in steps where every rank launched the dispatch first.
+  - Under the profiler the host skew is larger, so the convoy is much bigger in a trace than in an
+    unprofiled step (the fix was worth ~0.2% end to end). Size it without the profiler before chasing it.
+  - Fewer dispatch CUs or a sleep in its poll does not fix it: a persistent GEMM waits for any blocked
+    workgroup, and a GEMM that arrives first blocks the whole dispatch launch. What works is ordering: a
+    compute-stream `wait_event` on an event recorded right after the dispatch launch, placed just before the
+    persistent GEMM (here a tensor hook on the logits), so every rank's dispatch launches and finishes
+    first while the small kernels before the GEMM still overlap it. Bit-identical.
+  - Removing the kernel entirely needs the metadata on the copy engines too and the receive waits as stream
+    waits (`hipStreamWaitValue64` with `GPU_STREAMOPS_CP_WAIT=1`, which accepts only signal memory).
 
 ## Debugging hangs
 
