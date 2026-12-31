@@ -49,6 +49,12 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
 - **XCD-banded tile order in the fused kernels** (the grouped GEMM's `xcd_band`, over a run-time tile count): the
   gathered-A Mega tile -4%, fused dispatch + GEMM -5%, proxy step -0.5%, bit-identical. Of the shared grouped GEMM's
   persistent-multicast schedule this was the piece that paid for Mega's 256x256 per-tile launch.
+- **A dispatch-only launch as copy-engine peer copies of the whole input** (gfx1250): copy this rank's rows into
+  rows `rank * T_max ..` of every rank's receive buffer (the slots the dispatch kernel writes) on a side stream,
+  then an epoch flag per source. With top-8 over 4 ranks a token goes to a given peer ~90% of the time, so the
+  unread rows cost ~10% extra bytes, while the CU dispatch was bound by its scattered per-route row stores. MXFP8
+  Mega step -1.7%, bf16 Mega (unfused dy dispatch) -0.5%, bit-identical. Applies wherever every receiver waits for
+  the whole dispatch anyway (no per-expert overlap to lose).
 - **Padded-pool wgrad merge: skip the padding runs, one program per row block.** The merge copied the padding rows
   into one shared scratch run and redid its 2G - 1-bound search per 256-byte column slice: -38% merge, step -0.9%.
 
@@ -104,6 +110,12 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
   of its tokens, and those sit in pool blocks across the whole pool, so the chunk's last block finishes near the
   GEMM's end; lead combine workgroups mostly wait and take CUs from the GEMM (+7% at 64 of them).
 
+- **The MoE under a micro-batch overlap schedule (Megatron's a2a overlap) with a CU combine** (gfx1250 MXFP8,
+  dispatch on copy engines): bitwise right, but +1% step. Only ~40% of the comm stream's time overlapped compute,
+  and under contention the fold-before-push combine ran ~25% slower and the other micro-batch's dense GEMMs ~40%
+  slower. An overlap needs comm that leaves the CUs alone (copy engines for the combine too); fewer combine
+  workgroups made it worse.
+
 ## 4. Correctness and Measurement
 
 - **Time the Mega tile with the fused kernels' settings.** The standalone Mega tile launcher used by the tile tests
@@ -114,7 +126,17 @@ gfx950 (MI355X, FlyDSL 0.3.4.1) and gfx1250. Grouped GEMM tuning is in
 
 - **dW1 race in a variable-K tile:** the pipeline prefetched gathered rows past the group and pulled stale data into
   L2; mask row indices past the group to the out-of-span sentinel.
-- **Reallocating the symmetric buffer:** reuse the heap when the new layout fits and destroy collectively.
+- **Reallocating the symmetric buffer:** reuse the heap when the new layout fits and destroy collectively. Anything
+  else holding symmetric memory per heap (flags of a copy-engine push) must be owned by the heap and destroyed with
+  it, collectively: left in a module cache, the old one is freed by `__del__` with no barrier while peers still map
+  it, and the next allocation or the workers' exit hangs.
+- **Splitting the MoE into a schedule's nodes** (dispatch / experts / combine as separate autograd functions under
+  Megatron's a2a overlap): (1) autograd runs a backward on its forward's stream, so run the comm pieces' forwards on
+  the comm stream or their backwards race each other on the heap; (2) every tensor handed across the two streams
+  needs `record_stream` on the reader; (3) the schedule frees node inputs after forward (`free_input`): pass a fresh
+  carrier between nodes, and keep the combine node's input if the combine saves it; (4) a weight passed to a piece
+  only for its shape adds a second autograd edge whose hooks (DDP's grad-ready) then fire with no gradient: pass
+  it detached.
 - **One shape per process** for symmetric-buffer suites (`hipIpcGetMemHandle: invalid argument` on re-create; one
   stalled shape aborts the rest); time the DeepEP path alongside as a drift check.
 - **Data another CU writes in the same launch needs an acquire after the flag wait** (see [`../../hardware/gfx950/kernel-implementation-notes.md`](../../hardware/gfx950/kernel-implementation-notes.md) §9).
