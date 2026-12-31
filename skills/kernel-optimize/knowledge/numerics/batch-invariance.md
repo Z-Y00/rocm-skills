@@ -57,6 +57,13 @@ To make both modes bit-identical, write the per-tile step, the merge and the epi
 shared `@triton.jit` helpers and call them from every kernel. Verified bitwise on MI355X for
 attention: fused 2D kernel with a segment loop == 3D split kernel + reduce kernel.
 
+For a GEMM K loop, write fused mode as **one flat K loop**, not `for split: for k_step in split`: a 4-step inner loop
+restarts Triton's software pipeline every split (+16-54% at M = 16384 on an FP32 router, MI355X, Triton 3.8). Fold at
+the last step of each split without a branch, `total = tl.where(last, total + acc, total); acc = tl.where(last, 0.0,
+acc)`; that is the same add as the fold kernel's `total += partial[s]` from a zero total, so split mode matched fused
+mode bitwise for ieee / bf16x6 / bf16x3 / bf16. End a split at `min(k_lo + SPLIT, K)` in both modes instead of
+padding the last split with masked steps (K = 2880 with SPLIT 512: 24 steps instead of 23).
+
 ## Online softmax: exact no-ops
 
 For per-row results to be independent of which tiles a program visits, tiles that hold none of a

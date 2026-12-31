@@ -34,3 +34,10 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
 - **Loop pipelining: `tl.range(num_stages=...)` vs a hand prefetch is per kernel.** In a persistent row loop (gfx1250,
   Triton 3.9) the pipeliner with 3 stages beat a register prefetch of the next row by 13 % for a light row body and
   lost by 12 % for a heavier one (2 stages: no gain). Sweep both; select per constexpr variant.
+- **`waves_per_eu=2` is not a free 256-VGPR cap.** Added to fp32 router GEMM tiles that already used 217 VGPRs (64 x 64
+  x 128, `ieee`) and 240-260 (bf16x6 / bf16x3), it made them 1.4-2.0x slower at M = 16384 (gfx950, Triton 3.8): the
+  hint changes LLVM's scheduling target, not only the register limit. Set it per config, only where measured.
+- **One more tile accumulator can cost a wave.** A split-K fold (`total` next to `acc`) took a 64 x 64 `bf16x3`
+  tile from 242 to 260 VGPRs, occupancy 2 -> 1, +64% at M = 16384 (gfx950, Triton 3.8). Read `n_regs` / `n_spills`
+  from the compiled kernel (`fn.device_caches[dev][0]` values) for each config before and after such a change.
+

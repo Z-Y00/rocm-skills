@@ -84,6 +84,15 @@ When K is large relative to M·N, a single block under-fills the device; split K
 - **In-block last-arriver fold.** Each K-split block writes a partial C-tile to a workspace and arrives on a two-word per-tile semaphore (a `signal` to publish, an atomic-add `semaphore` to count). The last arriver folds all partials and recycles the slot — no separate reduction kernel. Bound the live-tile count to the workspace slot count or late tiles spin forever.
 - **Packed-bf16 atomic accumulation.** Reduce bf16 partials into HBM with `buffer_atomic_pk_add_bf16` (two packed bf16 per 32-bit op). Bias each warp's per-lane byte offset by `warpid · stride` so concurrent warps in the CTA target disjoint packed slots and never collide on the same RMW word — effectively uncontended. The destination must have at least `num_warps · 2 · wave_size` bf16 columns along the disjoint axis, or warps alias and contention returns. This avoids contention *within* a CTA only; cross-CTA writers to the same tile still contend.
 - **Pre-shuffle for coalesced atomics.** A dedicated pre-shuffle kernel that reorders rows into the lane/tile layout the consumer expects makes the subsequent split-K atomic stores land in coalesced, bank-conflict-free addresses.
+- **Aligned split-K for decode-size router GEMMs (batch invariant).** A router (tokens x hidden x experts, N <= 512)
+  at M <= 512 has 8-24 output tiles of 16 x 16, each walking all of K: latency-bound at a few % of the CUs. Fixed split
+  points k = s * 512 (set by the precision, never by M), a fresh fp32 accumulator per split and an in-order fold took
+  the FP32 (`ieee`) router at M = 1 from 78.9 to 10.4 us (DeepSeek-V3 7168 x 256; hipBLASLt 8.1, not batch
+  invariant) and the decode geomean to 0.34x over four routers, with training sizes 0.91x (MI355X, Triton 3.8).
+  Run split mode (one program per tile and split, partials, fold kernel) for small-M tiles with a long K (<= 512
+  tiles and M <= 2048 here) and fused mode otherwise; split mode with 32 x 64 tiles at M >= 4096 lost to fused
+  (each program only 4 K steps, 147 KB LDS: one workgroup per CU). Bits and the mode rule: see
+  [`../../numerics/batch-invariance.md`](../../numerics/batch-invariance.md).
 - **Separate reduction kernel.** For MoE/expert partials, a downstream reduction kernel that merges per-expert accumulators (or atomic-add row accumulation) is acceptable instead of an in-kernel cross-CTA barrier — but it must run after all producer launches complete.
 
 ## 9. Skinny / Small-M GEMM (decode, output projection)
