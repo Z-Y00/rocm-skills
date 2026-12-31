@@ -40,4 +40,11 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
 - **One more tile accumulator can cost a wave.** A split-K fold (`total` next to `acc`) took a 64 x 64 `bf16x3`
   tile from 242 to 260 VGPRs, occupancy 2 -> 1, +64% at M = 16384 (gfx950, Triton 3.8). Read `n_regs` / `n_spills`
   from the compiled kernel (`fn.device_caches[dev][0]` values) for each config before and after such a change.
-
+- **`tl.atomic_*(sem="acq_rel"/"release", scope="gpu")` writes back L2 on gfx942/gfx950.** Agent-scope release
+  lowers to `buffer_wbl2 sc1; s_waitcnt vmcnt(0)` (and acquire to `buffer_inv sc1`) because the XCDs have separate
+  L2s. Once per program it cost 1.8-5x on a small split-K GEMM. For a cross-workgroup handoff, store with
+  `cache_modifier=".wt"`, wait for the stores, use a relaxed atomic and read with `cache_modifier=".cv"`.
+- **`tl.debug_barrier()` does not wait for other waves' global stores on gfx950.** It lowers to a bare `s_barrier`
+  (no `s_waitcnt vmcnt(0)` before it), and a scalar atomic runs in one wave, so its release covers only that wave's
+  stores. With `num_warps > 1`, each wave must wait first, e.g.
+  `tl.inline_asm_elementwise("s_waitcnt vmcnt(0)", "=v,0", [x], dtype=tl.int32, is_pure=False, pack=1)` before the barrier.
