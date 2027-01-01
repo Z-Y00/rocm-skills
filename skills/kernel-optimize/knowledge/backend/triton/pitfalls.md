@@ -56,4 +56,11 @@ Short, measured notes. Versions: Triton 3.4 (local interpreter), Triton 3.8 (roc
 - **AMD Triton knobs that did nothing for FP32 (`input_precision="ieee"`) dots on gfx950 (Triton 3.8):** `kpack=2`
   (bit-identical, same time), `TRITON_HIP_USE_ASYNC_COPY=1` and `TRITON_HIP_USE_BLOCK_PINGPONG=1` (best configs and
   times within +-1% over 64-256 tiles, 4-8 warps, 1-3 stages). Do not spend a round on them for FP32 MFMA kernels.
-
+- **`tl.gather` is not a persistent LDS lookup.** On AMD (Triton 3.9) it stores the whole source tensor to LDS and
+  reloads it on every call, so a lookup table gathered inside a persistent loop is re-stored each iteration (a
+  64K-entry bf16 table: 128 KiB of LDS writes per call). For a table that should live in LDS, use Gluon's explicit
+  shared memory (`allocate_shared_memory` + `shared_memory_descriptor.gather` -> `ds_load_u16`) or FlyDSL; see
+  [`../../ops/loss/softcap-cross-entropy.md`](../../ops/loss/softcap-cross-entropy.md).
+- **Inferred layouts depend on alignment.** A row reduction whose `n_cols % 16 == 0` got an [8]-elements-per-thread
+  blocked layout, other widths [1]: a different sum order and different bits. A bitwise re-implementation must gate
+  on the alignment that gives the layout it copies.
