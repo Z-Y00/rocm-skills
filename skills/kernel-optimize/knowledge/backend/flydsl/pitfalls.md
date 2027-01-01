@@ -26,6 +26,18 @@ GPU-specific compiler behavior is in `hardware/<gpu>/kernel-implementation-notes
   of 16 (extra tiles decode as dead) gave -32% on the MoE block. Grep every compile key for values derived from row
   totals, pool sizes or padded token counts and bucket them. A gate suite that runs several times faster after the
   fix is the tell. The same applies to Triton `constexpr`s.
+  - **Better: make it a launch argument.** Bucketing still compiles one kernel per bucket, and a row count that
+    varies per call and per rank (EP > 1) still hits many buckets: a gfx950 BF16 grouped GEMM keyed on the M-tile
+    count made a Muse Spark SFT step at EP 8 take minutes. Passing `total_tiles` (and the grid size) at launch left
+    one kernel per (N, K, G, tile config), with unchanged kernel time.
+  - **The super-tile decode is what usually pins the count.** `group_m_tile_decode(tile, n_blocks_m, n_blocks_n,
+    group_m)` reads `n_blocks_m` only to shrink `group_m` to a divisor of it. Pad the runtime tile count up to a
+    multiple of `group_m` and pass `group_m` as `n_blocks_m`: the decode is then independent of the real count. The
+    padding tiles must decode as empty (0 rows in the tile table, and the kernel clips each tile to its row count).
+  - The tile walk order may change (no more shrunk `group_m`), which is scheduling only: bits stay the same as
+    long as each output tile is still one workgroup over the full K (no split-K).
+  - Dropping a compile-time parameter changes the compile / launch signature: grep every caller, including other
+    frontends (a JAX wrapper kept the old signature and broke, untested, while the PyTorch path was updated).
 - **`flyc.compile(launch, *args)` executes the launch once.** A wrapper that compiles and then calls runs the kernel
   twice: harmless for overwrite kernels, wrong for accumulating ones (return after compiling).
 
